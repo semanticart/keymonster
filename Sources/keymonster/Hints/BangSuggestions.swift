@@ -40,6 +40,7 @@ enum BangSuggestions {
 
     /// A line that is a suggestion: indent, then `! command`.
     private static let wholeLine = pattern("^\\s*(!\\s+(\\S.*))$")
+    private static let inline = pattern("`(!\\s+([^`]+))`")
     /// A `!` that could open a suggestion in the middle of a line; its color
     /// decides whether it does.
     private static let midLine = pattern("(?<=\\s)!(?=\\s)")
@@ -126,7 +127,12 @@ enum BangSuggestions {
             return [Match(command: command + continuation(of: index, in: lines),
                           range: start..<line.colors.count)]
         }
-        return matches(midLine, in: line.text).compactMap { match in
+        let quoted = matches(inline, in: line.text).map { match in
+            Match(command: (line.text as NSString).substring(with: match.range(at: 2))
+                .trimmingCharacters(in: .whitespaces),
+                  range: Range(match.range(at: 1))!)
+        }
+        return quoted + matches(midLine, in: line.text).compactMap { match in
             colored(at: match.range.location, on: index, of: lines)
         }
     }

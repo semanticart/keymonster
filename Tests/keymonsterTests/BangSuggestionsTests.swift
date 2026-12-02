@@ -38,8 +38,8 @@ final class BangSuggestionsTests: XCTestCase {
     /// As kitty reports Claude Code's inline code.
     private func code(_ text: String) -> String { "\u{1b}[38:5:153m\(text)\u{1b}[39m" }
 
-    func testBackticksWithoutColorAreNotASuggestion() {
-        XCTAssertEqual(commands(["type `! make run` first"]), [])
+    func testBacktickedSuggestion() {
+        XCTAssertEqual(commands(["type `! make run` first"]), ["make run"])
     }
 
     func testColoredSuggestionInProseEndsWithItsColor() {
