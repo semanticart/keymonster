@@ -42,6 +42,8 @@ enum TerminalLinks {
         let startsLine: Bool
         /// Index of the OSC 8 hyperlink this cell belongs to, if any.
         let hyperlink: Int?
+        /// The SGR parameters of its text color; nil for the default.
+        let color: String?
     }
 
     private struct Hyperlink {
@@ -71,6 +73,7 @@ enum TerminalLinks {
         var cells: [Cell] = []
         var hyperlinks: [Hyperlink] = []
         var openLink: Int?
+        var color: String?
         var row = 0
         var column = 0
         var startsLine = true
@@ -82,9 +85,11 @@ enum TerminalLinks {
 
             switch character {
             case "\u{1b}":
-                let (body, next) = escape(in: text, after: index)
+                let (sequence, next) = escape(in: text, after: index)
                 index = next
-                if let url = hyperlinkTarget(body) {
+                if case .style(let parameters) = sequence {
+                    color = foreground(after: parameters, from: color)
+                } else if case .command(let body) = sequence, let url = hyperlinkTarget(body) {
                     if url.isEmpty {
                         openLink = nil
                     } else {
@@ -104,7 +109,7 @@ enum TerminalLinks {
                 }
                 cells.append(Cell(
                     character: character, row: row, column: column, width: width,
-                    startsLine: startsLine, hyperlink: openLink
+                    startsLine: startsLine, hyperlink: openLink, color: color
                 ))
                 if let openLink { hyperlinks[openLink].cells.append(cells.count - 1) }
                 column += width
@@ -114,19 +119,31 @@ enum TerminalLinks {
         return (cells, hyperlinks)
     }
 
-    /// Consumes the escape sequence starting just after an ESC, returning the
-    /// OSC body (nil for anything else) and where the text resumes.
-    private static func escape(in text: String, after start: String.Index) -> (String?, String.Index) {
+    /// An escape sequence that says something about the text.
+    private enum Escape {
+        /// SGR parameters: colors and other styling.
+        case style(String)
+        /// An OSC body.
+        case command(String)
+    }
+
+    /// Consumes the escape sequence starting just after an ESC, returning what
+    /// it said (nil if nothing of interest) and where the text resumes.
+    private static func escape(in text: String, after start: String.Index) -> (Escape?, String.Index) {
         guard start < text.endIndex else { return (nil, start) }
         var index = text.index(after: start)
 
         switch text[start] {
         case "[":
             // CSI: parameters, then one final byte in @…~.
+            let parameters = index
             while index < text.endIndex {
                 let scalar = text[index].unicodeScalars.first!.value
+                if (0x40...0x7E).contains(scalar) {
+                    let style = text[index] == "m" ? Escape.style(String(text[parameters..<index])) : nil
+                    return (style, text.index(after: index))
+                }
                 index = text.index(after: index)
-                if (0x40...0x7E).contains(scalar) { break }
             }
             return (nil, index)
         case "]":
@@ -135,19 +152,49 @@ enum TerminalLinks {
             while index < text.endIndex {
                 let character = text[index]
                 if character == "\u{07}" {
-                    return (body, text.index(after: index))
+                    return (.command(body), text.index(after: index))
                 }
                 if character == "\u{1b}" {
                     let next = text.index(after: index)
-                    return (body, next < text.endIndex ? text.index(after: next) : next)
+                    return (.command(body), next < text.endIndex ? text.index(after: next) : next)
                 }
                 body.append(character)
                 index = text.index(after: index)
             }
-            return (body, index)
+            return (.command(body), index)
         default:
             return (nil, index) // two-character escape; nothing more to skip
         }
+    }
+
+    /// The text color in force after an SGR sequence, given the one before it.
+    /// Extended colors come as `38:5:n` from kitty and `38;5;n` from others.
+    private static func foreground(after parameters: String, from current: String?) -> String? {
+        var color = current
+        var codes = parameters.split(separator: ";", omittingEmptySubsequences: false).map(String.init)[...]
+        while let code = codes.popFirst() {
+            let parts = code.split(separator: ":", omittingEmptySubsequences: false)
+            let number = Int(parts[0]) ?? 0  // an empty parameter means reset
+            switch number {
+            case 0, 39:
+                color = nil
+            case 30...37, 90...97:
+                color = code
+            case 38, 48, 58:
+                var value = code
+                if parts.count == 1, let kind = codes.first {
+                    // Semicolon form: the color's own numbers follow, and
+                    // mustn't be read as codes of their own.
+                    let length = kind == "5" ? 2 : kind == "2" ? 4 : 0
+                    value = ([code] + codes.prefix(length)).joined(separator: ":")
+                    codes = codes.dropFirst(length)
+                }
+                if number == 38 { color = value }
+            default:
+                break
+            }
+        }
+        return color
     }
 
     /// The URL an OSC 8 body opens (`8;params;url`), "" when it closes the
@@ -220,6 +267,31 @@ enum TerminalLinks {
             }
         }
         return spans
+    }
+}
+
+/// What one cell of a terminal's screen shows.
+struct ScreenCell: Equatable {
+    /// A space where nothing is drawn, "" for the second half of a wide character.
+    var text = " "
+    /// SGR parameters of the text color; nil for the default.
+    var color: String?
+}
+
+extension TerminalLinks {
+    /// The screen as rows of cells, so a caller can cut out one column range,
+    /// such as a tmux pane.
+    static func rows(inANSI text: String, columns: Int) -> [[ScreenCell]] {
+        guard columns > 0 else { return [] }
+        let (cells, _) = layOut(text, columns: columns)
+        var rows: [[ScreenCell]] = []
+        for cell in cells {
+            while rows.count <= cell.row { rows.append(Array(repeating: ScreenCell(), count: columns)) }
+            guard cell.column + cell.width <= columns else { continue }
+            rows[cell.row][cell.column] = ScreenCell(text: String(cell.character), color: cell.color)
+            if cell.width == 2 { rows[cell.row][cell.column + 1] = ScreenCell(text: "", color: cell.color) }
+        }
+        return rows
     }
 }
 
@@ -304,61 +376,5 @@ enum TerminalPathResolver {
         }
         let path = (expanded as NSString).standardizingPath
         return exists(path) ? path : nil
-    }
-}
-
-/// How many terminal cells a character covers: 2 for East Asian wide glyphs and
-/// emoji, 1 otherwise. Works on grapheme clusters, so a combining sequence
-/// counts by its base.
-enum CellWidth {
-    static func of(_ character: Character) -> Int {
-        let scalars = character.unicodeScalars
-        // Variation selector 16 asks for the emoji (wide) presentation.
-        if scalars.contains(where: { $0.value == 0xFE0F }) { return 2 }
-        guard let base = scalars.first?.value else { return 1 }
-        return wideRanges.contains { $0.contains(base) } ? 2 : 1
-    }
-
-    private static let wideRanges: [ClosedRange<UInt32>] = [
-        0x1100...0x115F, 0x2E80...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF,
-        0xFE30...0xFE6F, 0xFF00...0xFF60, 0xFFE0...0xFFE6,
-        0x1F300...0x1F64F, 0x1F900...0x1F9FF, 0x20000...0x3FFFD
-    ]
-}
-
-/// The terminal's cell grid placed on screen, to turn spans into rects.
-struct TerminalGrid: Equatable {
-    /// The text area in AX (global, top-left origin) coordinates.
-    let frame: CGRect
-    let columns: Int
-    let lines: Int
-
-    func rect(for span: CellSpan) -> CGRect {
-        let cellWidth = frame.width / CGFloat(max(columns, 1))
-        let cellHeight = frame.height / CGFloat(max(lines, 1))
-        return CGRect(
-            x: frame.minX + CGFloat(span.startColumn) * cellWidth,
-            y: frame.minY + CGFloat(span.row) * cellHeight,
-            width: CGFloat(span.endColumn - span.startColumn) * cellWidth,
-            height: cellHeight
-        )
-    }
-
-    /// One target per link, labeled on its first row — where it reads naturally.
-    /// Committing opens `link.url` itself, so where on the link the badge sits
-    /// doesn't matter to the result.
-    func targets(for links: [TerminalLink]) -> [HintTarget] {
-        links.compactMap { link in
-            guard let span = link.spans.first, span.row < lines else { return nil }
-            return HintTarget(frame: rect(for: span), role: "AXLink", linkURL: link.url)
-        }
-    }
-
-    /// One target per confirmed file, labeled on its first row.
-    func targets(for files: [(file: FileTarget, spans: [CellSpan])]) -> [HintTarget] {
-        files.compactMap { entry in
-            guard let span = entry.spans.first, span.row < lines else { return nil }
-            return HintTarget(frame: rect(for: span), role: "AXLink", file: entry.file)
-        }
     }
 }

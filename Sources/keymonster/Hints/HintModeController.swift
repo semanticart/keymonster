@@ -151,6 +151,10 @@ final class HintModeController {
             let target = session.targets[index]
             let button = shifted ? session.button.opposite : session.button
             dismiss()
+            if let bang = target.bang, let app = session.app {
+                KittyLinkScanner.type(bang, in: app)
+                return
+            }
             if let file = target.file {
                 KittyLinkScanner.open(file, script: filePathScript)
                 return

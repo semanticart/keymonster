@@ -12,7 +12,9 @@ struct KittySettingsSection: View {
         SettingsSection(
             header: "Kitty Link Hints",
             footer: "Click hints also label URLs and hyperlinks in kitty (including inside tmux), "
-                + "and picking one opens it through kitty. Kitty needs `allow_remote_control yes` "
+                + "and picking one opens it through kitty. "
+                + "`! command` suggestions in Claude Code are labeled too; picking one types it "
+                + "into the input box for you to submit. Kitty needs `allow_remote_control yes` "
                 + "and `listen_on unix:/tmp/kitty` in kitty.conf; restart it after changing them. "
                 + "With a script set, file paths on screen (that exist; relative ones are "
                 + "resolved against the window's directory) are hinted too, and picking one "

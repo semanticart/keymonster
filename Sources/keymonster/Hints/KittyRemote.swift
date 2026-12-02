@@ -185,8 +185,35 @@ enum KittyLinkScanner {
         let grid = TerminalGrid(frame: padding.inset(frame), columns: screen.columns, lines: screen.lines)
         var targets = grid.targets(for: links)
         if findFiles { targets += grid.targets(for: files(in: screen)) }
+        targets += grid.targets(for: bangs(in: screen))
         log.debug("kitty: \(targets.count) targets on a \(screen.columns)x\(screen.lines) grid")
         return Outcome(targets: targets)
+    }
+
+    /// The `! command` suggestions on `screen`, looked for pane by pane when
+    /// it shows tmux, so neighbors and borders don't run into each other.
+    private static func bangs(in screen: KittyRemote.Screen) -> [BangSuggestion] {
+        let panes = screen.foregroundPIDs.isEmpty ? nil : TmuxPanes.runner().flatMap {
+            TmuxPanes.panes(foregroundPIDs: screen.foregroundPIDs, run: $0)
+        }
+        let regions = panes.map(BangSuggestions.regions(of:))
+            ?? [BangSuggestions.Region(columns: 0..<screen.columns, rows: 0..<screen.lines)]
+        return BangSuggestions.find(inANSI: screen.ansiText, columns: screen.columns, regions: regions)
+    }
+
+    /// Types a picked suggestion into its session's input box without
+    /// submitting it: through tmux to the pane it came from, else through kitty.
+    static func type(_ bang: BangTarget, in app: NSRunningApplication) {
+        let typed: Bool?
+        if let pane = bang.paneID {
+            typed = TmuxPanes.runner().map { BangSuggestions.type(bang.command, intoPane: pane, run: $0) }
+        } else {
+            typed = KittyRemote.runner(for: app).map { BangSuggestions.type(bang.command, kitty: $0) }
+        }
+        if typed != true {
+            log.error("couldn't type the ! suggestion")
+            NSSound.beep()
+        }
     }
 
     /// Path-like text on `screen` that names a file that exists, one entry per

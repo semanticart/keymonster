@@ -8,6 +8,15 @@ struct FileTarget: Equatable {
     let column: Int?
 }
 
+/// A `! command` suggested in a Claude Code transcript, typed into that
+/// session's input box on commit.
+struct BangTarget: Equatable {
+    /// Without the leading `!`.
+    let command: String
+    /// The tmux pane it was read from; nil when kitty isn't running tmux.
+    let paneID: String?
+}
+
 /// A clickable element found in the frontmost window.
 struct HintTarget: Equatable {
     /// The element's visible frame in AX coordinates (global, top-left origin),
@@ -26,11 +35,19 @@ struct HintTarget: Equatable {
     /// hint runs the user's file-path script on it.
     let file: FileTarget?
 
-    init(frame: CGRect, role: String? = nil, linkURL: String? = nil, file: FileTarget? = nil) {
+    /// Set for a `! command` found in a terminal's screen text: committing the
+    /// hint types it into the input box, unsubmitted.
+    let bang: BangTarget?
+
+    init(
+        frame: CGRect, role: String? = nil, linkURL: String? = nil, file: FileTarget? = nil,
+        bang: BangTarget? = nil
+    ) {
         self.frame = frame
         self.role = role
         self.linkURL = linkURL
         self.file = file
+        self.bang = bang
     }
 
     /// Where a synthesized click should land. CGEvent uses the same top-left
