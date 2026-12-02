@@ -44,13 +44,13 @@ jobs:
     # versions the image carries are listed in actions/runner-images. The app's
     # macOS 14 deployment target is set in Package.swift, so the binary still
     # runs on macOS 14+ regardless of the builder's OS or Xcode.
-    runs-on: macos-26
+    runs-on: xcode-27
     # Hard cap: a normal release takes ~4 minutes. A hung step (notarization
     # has stalled for hours before) fails the run instead of waiting for
     # GitHub's 6-hour default.
     timeout-minutes: 30
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
 
