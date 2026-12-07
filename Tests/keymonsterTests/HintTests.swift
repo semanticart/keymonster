@@ -149,7 +149,6 @@ final class HintTargetFilterTests: XCTestCase {
     }
 
     func testPaddedWrapperIsTheSameClickAsItsContent() {
-        // A link with a few points of clickable padding around it.
         let inner = CGRect(x: 100, y: 100, width: 80, height: 30)
         let wrapper = inner.insetBy(dx: -4, dy: -4)
         XCTAssertTrue(HintTargetFilter.isSameClick(inner, wrapper))
@@ -158,8 +157,7 @@ final class HintTargetFilterTests: XCTestCase {
 
     func testSlightlyOffsetTwinsAreTheSameClick() {
         let lhs = CGRect(x: 100, y: 100, width: 80, height: 30)
-        let rhs = lhs.offsetBy(dx: 3, dy: 2)
-        XCTAssertTrue(HintTargetFilter.isSameClick(lhs, rhs))
+        XCTAssertTrue(HintTargetFilter.isSameClick(lhs, lhs.offsetBy(dx: 3, dy: 2)))
     }
 
     func testSmallButtonInsideABigCardIsADistinctClick() {
@@ -170,12 +168,10 @@ final class HintTargetFilterTests: XCTestCase {
 
     func testSideBySideNeighborsAreDistinctClicks() {
         let lhs = CGRect(x: 100, y: 100, width: 40, height: 30)
-        let rhs = CGRect(x: 142, y: 100, width: 40, height: 30)
-        XCTAssertFalse(HintTargetFilter.isSameClick(lhs, rhs))
+        XCTAssertFalse(HintTargetFilter.isSameClick(lhs, CGRect(x: 142, y: 100, width: 40, height: 30)))
     }
 
     func testCoalescingKeepsTheInnermostOfANest() {
-        // button < link wrapper < padded group, all the same click.
         let button = CGRect(x: 100, y: 100, width: 80, height: 30)
         let targets = [
             HintTarget(frame: button.insetBy(dx: -8, dy: -8)),
@@ -186,15 +182,12 @@ final class HintTargetFilterTests: XCTestCase {
     }
 
     func testCoalescingDropsARowAroundItsLink() {
-        // A clickable sidebar row wrapping the channel link inside it: one
-        // label, on the link.
         let row = HintTarget(frame: CGRect(x: 0, y: 100, width: 250, height: 28), role: "AXRow")
         let link = HintTarget(frame: CGRect(x: 30, y: 102, width: 150, height: 24), role: "AXLink")
         XCTAssertEqual(HintTargetFilter.coalesced([row, link]), [link])
     }
 
     func testCoalescingDropsACardAroundItsButtons() {
-        // A pressable card whose real actions are the buttons inside it.
         let card = HintTarget(frame: CGRect(x: 100, y: 100, width: 300, height: 200))
         let one = HintTarget(frame: CGRect(x: 120, y: 240, width: 80, height: 30))
         let two = HintTarget(frame: CGRect(x: 220, y: 240, width: 80, height: 30))
@@ -202,10 +195,7 @@ final class HintTargetFilterTests: XCTestCase {
     }
 
     func testCoalescingKeepsATextFieldAroundItsClearButton() {
-        // Dropping the field would make it unreachable; both stay.
-        let field = HintTarget(
-            frame: CGRect(x: 100, y: 100, width: 220, height: 28), role: "AXTextField"
-        )
+        let field = HintTarget(frame: CGRect(x: 100, y: 100, width: 220, height: 28), role: "AXTextField")
         let clear = HintTarget(frame: CGRect(x: 296, y: 106, width: 16, height: 16), role: "AXButton")
         XCTAssertEqual(HintTargetFilter.coalesced([field, clear]), [field, clear])
     }
@@ -284,6 +274,25 @@ final class HintGeometryTests: XCTestCase {
         XCTAssertEqual(candidates.count, 3)
         XCTAssertTrue(candidates.allSatisfy { bounds.contains($0) })
         XCTAssertFalse(candidates.contains { $0.maxX <= area.minX })
+    }
+
+    func testSideCandidatesOfferOutsideLeftClampedRightAndInlineInPriorityOrder() {
+        let wide = CGRect(x: 100, y: 300, width: 300, height: 16)
+        let wideCands = HintGeometry.sideCandidates(badgeSize, labeling: wide, in: bounds)
+        XCTAssertEqual(wideCands.map(\.minX), [wide.minX - 5 - 22, wide.minX, wide.maxX + 5])
+        let flushWide = CGRect(x: 12, y: 300, width: 220, height: 16)
+        let flushCands = HintGeometry.sideCandidates(badgeSize, labeling: flushWide, in: bounds)
+        XCTAssertEqual(flushCands.map(\.minX), [bounds.minX, flushWide.maxX + 5, flushWide.minX])
+        let narrow = CGRect(x: 4, y: 300, width: 28, height: 16)
+        let narrowCands = HintGeometry.sideCandidates(badgeSize, labeling: narrow, in: bounds)
+        XCTAssertEqual(narrowCands.map(\.minX), [narrow.maxX + 5])
+    }
+
+    @MainActor
+    func testBadgeMetricsFontStepsDownOnlyForCompactHeights() {
+        for (height, pointSize) in [(CGFloat(18), CGFloat(12)), (15, 12), (14, 11), (12, 10)] {
+            XCTAssertEqual(BadgeMetrics.font(forBadgeHeight: height).pointSize, pointSize)
+        }
     }
 
     func testCenteredBadgeSitsOverTheMiddleOfWhatItLabels() {

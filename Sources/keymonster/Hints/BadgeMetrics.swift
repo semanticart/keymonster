@@ -23,4 +23,12 @@ enum BadgeMetrics {
             height: textSize.height + padding.height * 2
         )
     }
+
+    /// Font sized to fit a badge's height: standard 12pt bold normally,
+    /// stepping down only when a cramped vertical stack shrinks the badge.
+    static func font(forBadgeHeight height: CGFloat) -> NSFont {
+        if height >= 15 { return font }
+        if height >= 13.5 { return NSFont.monospacedSystemFont(ofSize: 11, weight: .bold) }
+        return NSFont.monospacedSystemFont(ofSize: 10, weight: .bold)
+    }
 }

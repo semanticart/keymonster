@@ -252,9 +252,10 @@ final class HintOverlayView: NSView {
     }
 
     private func drawBadge(_ badge: Badge) {
+        let font = BadgeMetrics.font(forBadgeHeight: badge.rect.height)
         let text = NSMutableAttributedString(
             string: badge.label.uppercased(),
-            attributes: [.font: BadgeMetrics.font, .foregroundColor: Self.ink, .kern: BadgeMetrics.kern]
+            attributes: [.font: font, .foregroundColor: Self.ink, .kern: BadgeMetrics.kern]
         )
         if !typed.isEmpty {
             text.addAttribute(
@@ -265,7 +266,8 @@ final class HintOverlayView: NSView {
 
         let fillColor = badge.tint?.fill ?? (badge.isGroup ? Self.groupFill : Self.fill)
         let strokeColor = badge.tint?.stroke ?? (badge.isGroup ? Self.groupStroke : Self.stroke)
-        let path = NSBezierPath(roundedRect: badge.rect, xRadius: 4, yRadius: 4)
+        let radius = min(4, badge.rect.height / 4)
+        let path = NSBezierPath(roundedRect: badge.rect, xRadius: radius, yRadius: radius)
         fillColor.setFill()
         path.fill()
         strokeColor.setStroke()
@@ -275,7 +277,7 @@ final class HintOverlayView: NSView {
         let textSize = text.size()
         text.draw(at: CGPoint(
             x: badge.rect.midX - textSize.width / 2,
-            y: badge.rect.midY - textSize.height / 2
+            y: badge.rect.midY - font.ascender + font.capHeight / 2
         ))
     }
 
@@ -284,8 +286,10 @@ final class HintOverlayView: NSView {
     /// where the two shapes join. The view is flipped: `.down` means toward
     /// larger y.
     private func drawCaret(of badge: Badge, fill: NSColor, stroke: NSColor) {
-        let halfBase: CGFloat = 4
         let rect = badge.rect
+        let halfBase: CGFloat = (badge.caret == .leftward || badge.caret == .rightward)
+            ? min(4, max(2.5, (rect.height - 6) / 2))
+            : 4
 
         // The caret's base sits on the badge edge facing the element, its tip
         // `caretHeight` beyond it; the base corners get tucked a point into the

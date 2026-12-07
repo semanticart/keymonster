@@ -140,9 +140,29 @@ final class HintGroupingTests: XCTestCase {
         XCTAssertLessThan(groups[0].badge.maxY, upper.minY)
     }
 
-    func testStackedRowsWithNoGapBelowStillCluster() {
-        // The spot under row two is row three: nowhere clear, so merge.
+    func testStackedRowsEscapeToLeftColumnWithCompactBadges() {
+        // 4 rows at 14pt pitch: enough height for compact 12pt left-column
+        // badges, so all 4 keep individual labels instead of clustering.
         let rows = (0..<4).map { CGRect(x: 100, y: 200 + CGFloat($0) * 14, width: 180, height: 12) }
+        let groups = group(rows)
+        XCTAssertEqual(groups.count, 4)
+        XCTAssertTrue(groups.allSatisfy { !$0.isCluster })
+        for (grp, row) in zip(groups, rows) {
+            XCTAssertEqual(grp.badge.maxX, row.minX - HintGeometry.caretHeight, accuracy: 0.01)
+            XCTAssertEqual(grp.badge.height, HintGeometry.minCompactBadgeHeight, accuracy: 0.01)
+            XCTAssertFalse(grp.badge.intersects(row))
+        }
+        for (index, one) in groups.enumerated() {
+            for other in groups[(index + 1)...] {
+                XCTAssertFalse(one.badge.intersects(other.badge))
+            }
+        }
+    }
+
+    func testUltraTightStackedRowsStillCluster() {
+        // 10pt pitch is smaller than the minimum compact badge + gap (14pt), so
+        // left-column badges still collide and cluster.
+        let rows = (0..<4).map { CGRect(x: 100, y: 200 + CGFloat($0) * 10, width: 180, height: 9) }
         let groups = group(rows)
         XCTAssertTrue(groups.contains { $0.isCluster })
         for (index, one) in groups.enumerated() {
@@ -153,9 +173,11 @@ final class HintGroupingTests: XCTestCase {
     }
 
     func testStackedPairStillClustersWhenSomethingSitsJustBelow() {
+        // A 2-item stack stays on the above/below path; a wide unaligned
+        // element sitting directly below blocks the lower badge's flip.
         let upper = CGRect(x: 100, y: 200, width: 180, height: 12)
         let lower = CGRect(x: 100, y: 214, width: 180, height: 12)
-        let below = CGRect(x: 100, y: 232, width: 180, height: 12)
+        let below = CGRect(x: 40, y: 232, width: 240, height: 12)
         let groups = group([upper, lower, below])
         XCTAssertTrue(groups.contains { $0.isCluster })
     }
@@ -190,14 +212,13 @@ final class HintGroupingTests: XCTestCase {
 
     func testViewportSpanningMembersKeepTheAreaNearTheirAnchors() {
         // Slack's date-divider hairlines: window-wide, a few points tall,
-        // stacked so their badges collide at the shared left corner. A third
-        // row beneath leaves no clear gap to hang a badge in, so the first two
-        // cluster. The cluster is right, but its area (the green wash, the zoom) must stay
-        // near the corner where the labels sit, not span the whole window.
+        // stacked too tightly for even compact side badges, so they cluster.
+        // The area (the green wash, the zoom) must stay near the corner where
+        // the labels sit, not span the whole window.
         let rows = [
             CGRect(x: 100, y: 300, width: 891, height: 9),
-            CGRect(x: 100, y: 314, width: 891, height: 9),
-            CGRect(x: 100, y: 328, width: 891, height: 9)
+            CGRect(x: 100, y: 310, width: 891, height: 9),
+            CGRect(x: 100, y: 320, width: 891, height: 9)
         ]
         let groups = group(rows)
         XCTAssertTrue(groups[0].isCluster)
@@ -223,6 +244,110 @@ final class HintGroupingTests: XCTestCase {
     }
 }
 
+final class HintStackGroupingTests: XCTestCase {
+    private let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+    private let badgeSize = CGSize(width: 22, height: 18)
+
+    private func group(_ anchors: [CGRect]) -> [HintGrouping.Group] {
+        HintGrouping.groups(badgeSize: badgeSize, anchors: anchors, within: bounds)
+    }
+
+    private func assertOutsideLeft(_ groups: [HintGrouping.Group], rows: [CGRect], height: CGFloat? = nil) {
+        XCTAssertEqual(groups.count, rows.count)
+        XCTAssertTrue(groups.allSatisfy { !$0.isCluster })
+        for (grp, row) in zip(groups, rows) {
+            XCTAssertTrue(bounds.contains(grp.badge))
+            XCTAssertEqual(grp.badge.maxX, row.minX - HintGeometry.caretHeight, accuracy: 0.01)
+            if let height { XCTAssertEqual(grp.badge.height, height, accuracy: 0.01) }
+        }
+    }
+
+    func testStackedLinksScaleBadgeHeightDynamicallyByPitch() {
+        for (pitch, expectedHeight) in [(CGFloat(20), CGFloat(18)), (16, 14), (14, 12)] {
+            let rows = (0..<4).map { CGRect(x: 100, y: 200 + CGFloat($0) * pitch, width: 220, height: 12) }
+            assertOutsideLeft(group(rows), rows: rows, height: expectedHeight)
+        }
+    }
+
+    func testStackedLinksMoveLeftEvenWhenOnlyOccludingRowAbove() {
+        // 22pt pitch: preferred badges (18pt + 5pt caret = 23pt) don't touch,
+        // yet each lower badge would sit on the row above it.
+        let rows = (0..<4).map { CGRect(x: 100, y: 200 + CGFloat($0) * 22, width: 220, height: 14) }
+        let groups = group(rows)
+        assertOutsideLeft(groups, rows: rows)
+        for grp in groups { XCTAssertFalse(rows.contains { grp.badge.intersects($0) }) }
+    }
+
+    func testFlushLeftWideStackedLinksClampInsideBoundsWithoutClustering() {
+        for minX in [CGFloat(12), CGFloat(0)] {
+            let rows = (0..<4).map { CGRect(x: minX, y: 200 + CGFloat($0) * 16, width: 240, height: 14) }
+            let groups = group(rows)
+            XCTAssertEqual(groups.count, 4, "minX \(minX)")
+            XCTAssertTrue(groups.allSatisfy { !$0.isCluster }, "minX \(minX)")
+            for grp in groups {
+                XCTAssertTrue(bounds.contains(grp.badge))
+                XCTAssertEqual(grp.badge.minX, bounds.minX, accuracy: 0.01)
+            }
+        }
+    }
+
+    func testFlushLeftNarrowStackedTargetsEscapeRightInsteadOfOverlapping() {
+        let rows = (0..<4).map { CGRect(x: 4, y: 200 + CGFloat($0) * 16, width: 28, height: 14) }
+        let groups = group(rows)
+        XCTAssertEqual(groups.count, 4)
+        XCTAssertTrue(groups.allSatisfy { !$0.isCluster })
+        for (grp, row) in zip(groups, rows) {
+            XCTAssertEqual(grp.badge.minX, row.maxX + HintGeometry.caretHeight, accuracy: 0.01)
+            XCTAssertFalse(grp.badge.intersects(row))
+        }
+    }
+
+    func testTwoColumnStackedLinksGoLeftAndRightWithoutTouching() {
+        let leftCol = (0..<4).map { CGRect(x: 100, y: 200 + CGFloat($0) * 16, width: 80, height: 14) }
+        let rightCol = (0..<4).map { CGRect(x: 188, y: 200 + CGFloat($0) * 16, width: 80, height: 14) }
+        let all = leftCol + rightCol
+        let groups = group(all)
+        XCTAssertEqual(groups.count, 8)
+        XCTAssertTrue(groups.allSatisfy { !$0.isCluster })
+        for grp in groups {
+            XCTAssertFalse(all.contains { grp.badge.intersects($0) })
+        }
+    }
+
+    func testThreeColumnStackedLinksAllowMiddleInlineLeft() {
+        let cols = [100, 188, 276].flatMap { xPos in
+            (0..<4).map { CGRect(x: CGFloat(xPos), y: 200 + CGFloat($0) * 16, width: 80, height: 14) }
+        }
+        let groups = group(cols)
+        XCTAssertEqual(groups.count, 12)
+        XCTAssertTrue(groups.allSatisfy { !$0.isCluster })
+        for index in 0..<4 {
+            XCTAssertEqual(groups[index].badge.maxX, cols[index].minX - HintGeometry.caretHeight)
+            XCTAssertEqual(groups[index + 4].badge.minX, cols[index + 4].minX)
+            XCTAssertEqual(groups[index + 8].badge.minX, cols[index + 8].maxX + HintGeometry.caretHeight)
+        }
+    }
+
+    func testTopEdgeStackedRowsPlaceInsideBoundsInLeftColumn() {
+        let rows = (0..<4).map { CGRect(x: 100, y: 2 + CGFloat($0) * 16, width: 200, height: 14) }
+        assertOutsideLeft(group(rows), rows: rows)
+    }
+
+    func testRaggedIndentListFormsOneLeftStack() {
+        let indents: [CGFloat] = [100, 100, 108, 108]
+        let rows = indents.enumerated().map { idx, xPos in
+            CGRect(x: xPos, y: 200 + CGFloat(idx) * 16, width: 200, height: 14)
+        }
+        assertOutsideLeft(group(rows), rows: rows)
+    }
+
+    func testCenteredTextJumpDoesNotUseSideStacks() {
+        let glyphs = (0..<4).map { CGRect(x: 100, y: 200 + CGFloat($0) * 14, width: 8, height: 12) }
+        let groups = HintGrouping.groups(badgeSize: badgeSize, anchors: glyphs, within: bounds, alignment: .centered)
+        XCTAssertTrue(groups.contains { $0.isCluster })
+    }
+}
+
 final class HintZoomTests: XCTestCase {
     private let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
     private let badgeSize = CGSize(width: 22, height: 18)
@@ -245,39 +370,25 @@ final class HintZoomTests: XCTestCase {
         let members = (0..<3).map { CGRect(x: 100 + CGFloat($0) * 20, y: 300, width: 8, height: 14) }
         let result = layout(area: area, members: members)
         for (member, content) in zip(members, result.content) {
-            XCTAssertEqual(
-                content.minX,
-                result.canvas.minX + (member.minX - area.minX) * result.scale,
-                accuracy: 0.01
-            )
+            XCTAssertEqual(content.minX, result.canvas.minX + (member.minX - area.minX) * result.scale, accuracy: 0.01)
             XCTAssertEqual(content.width, member.width * result.scale, accuracy: 0.01)
         }
     }
 
     func testZoomBadgesNeverOverlapEvenWhenConcentric() {
-        // Two members sharing a center can't be separated by any scale; their
-        // labels must still come out readable.
         let area = CGRect(x: 100, y: 100, width: 120, height: 80)
-        let members = [
-            CGRect(x: 100, y: 100, width: 120, height: 80),
-            CGRect(x: 140, y: 125, width: 40, height: 30)
-        ]
+        let members = [CGRect(x: 100, y: 100, width: 120, height: 80), CGRect(x: 140, y: 125, width: 40, height: 30)]
         let result = layout(area: area, members: members)
         XCTAssertFalse(result.badges[0].intersects(result.badges[1]))
-        for badge in result.badges {
-            XCTAssertTrue(result.panel.contains(badge), "\(badge) escapes the panel")
-        }
+        for badge in result.badges { XCTAssertTrue(result.panel.contains(badge), "\(badge) escapes the panel") }
     }
 
     func testCloseCharactersSpreadApartAtZoomScale() {
-        // Characters 8pt apart at 1x must end up at least a badge apart.
         let area = CGRect(x: 92, y: 292, width: 40, height: 30)
         let members = (0..<3).map { CGRect(x: 100 + CGFloat($0) * 8, y: 300, width: 8, height: 14) }
         let result = layout(area: area, members: members)
         for (index, one) in result.badges.enumerated() {
-            for other in result.badges[(index + 1)...] {
-                XCTAssertFalse(one.intersects(other))
-            }
+            for other in result.badges[(index + 1)...] { XCTAssertFalse(one.intersects(other)) }
         }
     }
 }

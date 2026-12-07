@@ -155,6 +155,9 @@ enum HintGeometry {
     /// Height of the caret pointer drawn between a badge and what it labels.
     static let caretHeight: CGFloat = 5
 
+    /// Smallest height a badge shrinks to when squeezed into a cramped vertical stack.
+    static let minCompactBadgeHeight: CGFloat = 12
+
     /// How a badge lines up horizontally with what it labels.
     enum BadgeAlignment {
         /// Left edges flush. Right for hint mode, where the target is a button
@@ -237,6 +240,47 @@ enum HintGeometry {
                    width: size.width, height: size.height)
         ]
         return [preferred] + escapes.filter { bounds.contains($0) && $0 != preferred }
+    }
+
+    /// Side placement spots for a target in a vertical stack: outside-left
+    /// first, falling back to edge-clamped left, outside-right, and
+    /// inline-left. Inline overlap is permitted only for wide targets so
+    /// short labels (`OK`) never get covered.
+    static func sideCandidates(_ size: CGSize, labeling area: CGRect, in bounds: CGRect) -> [CGRect] {
+        let sideY = min(
+            max(area.midY - size.height / 2, bounds.minY),
+            max(bounds.minY, bounds.maxY - size.height)
+        )
+        func rect(atX originX: CGFloat) -> CGRect {
+            CGRect(x: originX, y: sideY, width: size.width, height: size.height)
+        }
+        func allowsInlineOverlap(_ rect: CGRect) -> Bool {
+            let overlap = max(0, rect.maxX - area.minX)
+            return overlap == 0 || (area.width >= size.width * 2 && overlap <= area.width * 0.45)
+        }
+
+        let outsideLeft = rect(atX: area.minX - caretHeight - size.width)
+        let outsideRight = rect(atX: area.maxX + caretHeight)
+        let clampedLeft = rect(atX: max(bounds.minX, area.minX - size.width))
+        let inlineLeft = rect(atX: area.minX)
+
+        var candidates: [CGRect] = [outsideLeft]
+        if outsideLeft.minX < bounds.minX && allowsInlineOverlap(clampedLeft) {
+            candidates.append(clampedLeft)
+        }
+        if area.width <= size.width * 12 {
+            candidates.append(outsideRight)
+        }
+        if allowsInlineOverlap(inlineLeft) {
+            candidates.append(inlineLeft)
+        }
+        candidates.append(outsideRight)
+
+        var unique: [CGRect] = []
+        for candidate in candidates where bounds.contains(candidate) && !unique.contains(candidate) {
+            unique.append(candidate)
+        }
+        return unique
     }
 
     /// The frame among `frames` sharing the most area with `rect` — which

@@ -119,11 +119,13 @@ enum HintGrouping {
     ///   spot another badge prefers; only when no such gap exists do they
     ///   cluster. Displaced badges place last, so they yield to natural ones.
     ///
-    /// One density case gets a second chance: an element stacked directly
-    /// under another, so close that the badge above it lands on its neighbor's
-    /// badge. The lower one may hang below its own element instead (same free-
-    /// spot test, below only) — two tight rows keep two labels. Anything else
-    /// crowded, and any stack with no clear gap under it, still clusters.
+    /// Two vertical-density cases get a second chance:
+    /// - A 3+ item vertical stack whose above-badges collide or cover the row
+    ///   above moves as a whole column to the side (outside-left first,
+    ///   shrinking badge height dynamically down to `minCompactBadgeHeight` to
+    ///   match the row pitch).
+    /// - A 2-item vertical stack keeps the lower badge hung below its element
+    ///   when space under it is clear.
     private static func placedBadges(
         _ size: CGSize, areas: [CGRect], in bounds: CGRect,
         alignment: HintGeometry.BadgeAlignment
@@ -131,45 +133,36 @@ enum HintGrouping {
         let preferred = areas.map {
             HintGeometry.badgeRect(size, labeling: $0, in: bounds, alignment: alignment)
         }
+        let stacks = verticalStacks(size, areas: areas, alignment: alignment)
+        let inStack = Set(stacks.flatMap { $0 })
         let displaced = areas.indices.map { index in
-            preferred[index].origin != CGPoint(
-                x: alignment.x(labeling: areas[index], width: size.width),
-                y: areas[index].minY - size.height - HintGeometry.caretHeight
-            )
+            !inStack.contains(index) && preferred[index].origin != naturalAbove(
+                size, labeling: areas[index], alignment: alignment
+            ).origin
         }
         let stacked = areas.indices.map { index in
-            !displaced[index] && areas.indices.contains { other in
-                !displaced[other] && areas[index].minY >= areas[other].maxY
+            !inStack.contains(index) && !displaced[index] && areas.indices.contains { other in
+                !inStack.contains(other) && !displaced[other]
+                    && areas[index].minY >= areas[other].maxY
                     && preferred[index].insetBy(dx: -gap / 2, dy: -gap / 2)
                         .intersects(preferred[other])
             }
         }
         let movable = areas.indices.map { displaced[$0] || stacked[$0] }
-        var placed = preferred
-        var taken = areas.indices.compactMap { movable[$0] ? nil : preferred[$0] }
-        for index in areas.indices where movable[index] {
-            var candidates = HintGeometry.badgeCandidates(
-                size, labeling: areas[index], in: bounds, alignment: alignment
-            )
-            // A stacked element only tries directly below: sideways escapes
-            // would pull its label away from the element it names.
-            if stacked[index] {
-                candidates = candidates.filter {
-                    $0 == preferred[index] || $0.minY >= areas[index].maxY
-                }
-            }
-            let spot = candidates.first { candidate in
-                guard isFree(candidate, avoiding: taken) else { return false }
-                if candidate == preferred[index] { return true }
-                return !areas.indices.contains { other in
-                    other != index && (candidate.intersects(areas[other])
-                        || candidate.intersects(preferred[other]))
-                }
-            } ?? preferred[index]
-            placed[index] = spot
-            taken.append(spot)
+        let taken = areas.indices.compactMap {
+            (inStack.contains($0) || movable[$0]) ? nil : preferred[$0]
         }
-        return placed
+        var placement = Placement(
+            areas: areas, bounds: bounds, alignment: alignment,
+            preferred: preferred, inStack: inStack, placed: preferred, taken: taken
+        )
+        for chain in stacks {
+            placement.placeSideStack(chain, size: stackBadgeSize(size, for: chain, areas: areas))
+        }
+        for index in areas.indices where movable[index] {
+            placement.placeMovable(index, stacked: stacked[index], size: size)
+        }
+        return placement.placed
     }
 
     private static func isFree(_ candidate: CGRect, avoiding placed: [CGRect]) -> Bool {
@@ -215,5 +208,156 @@ enum HintGrouping {
             }
         }
         return (mergedMembers, mergedAreas)
+    }
+}
+
+private extension HintGrouping {
+    struct Placement {
+        let areas: [CGRect]
+        let bounds: CGRect
+        let alignment: HintGeometry.BadgeAlignment
+        let preferred: [CGRect]
+        let inStack: Set<Int>
+        var placed: [CGRect]
+        var taken: [CGRect]
+
+        mutating func placeSideStack(_ chain: [Int], size: CGSize) {
+            for index in chain {
+                let candidates = HintGeometry.sideCandidates(size, labeling: areas[index], in: bounds)
+                let spot = candidates.first { isSpotClear($0, for: index) } ?? preferred[index]
+                placed[index] = spot
+                taken.append(spot)
+            }
+        }
+
+        mutating func placeMovable(_ index: Int, stacked: Bool, size: CGSize) {
+            var candidates = HintGeometry.badgeCandidates(
+                size, labeling: areas[index], in: bounds, alignment: alignment
+            )
+            // A stacked element only tries directly below: sideways escapes
+            // would pull its label away from the element it names.
+            if stacked {
+                candidates = candidates.filter {
+                    $0 == preferred[index] || $0.minY >= areas[index].maxY
+                }
+            }
+            let spot = candidates.first { candidate in
+                guard isFree(candidate, avoiding: taken) else { return false }
+                if candidate == preferred[index] { return true }
+                return avoidsOtherTargets(candidate, index: index)
+            } ?? preferred[index]
+            placed[index] = spot
+            taken.append(spot)
+        }
+
+        private func isSpotClear(_ candidate: CGRect, for index: Int) -> Bool {
+            isFree(candidate, avoiding: taken) && avoidsOtherTargets(candidate, index: index)
+        }
+
+        private func avoidsOtherTargets(_ candidate: CGRect, index: Int) -> Bool {
+            !areas.indices.contains { other in
+                other != index && (candidate.intersects(areas[other])
+                    || (!inStack.contains(other) && candidate.intersects(preferred[other])))
+            }
+        }
+    }
+
+    static func naturalAbove(
+        _ size: CGSize, labeling area: CGRect, alignment: HintGeometry.BadgeAlignment
+    ) -> CGRect {
+        CGRect(
+            x: alignment.x(labeling: area, width: size.width),
+            y: area.minY - size.height - HintGeometry.caretHeight,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    /// Finds linear chains of 3+ vertically stacked targets whose natural above
+    /// badges collide or cover the target above them.
+    static func verticalStacks(
+        _ size: CGSize, areas: [CGRect], alignment: HintGeometry.BadgeAlignment
+    ) -> [[Int]] {
+        guard alignment != .centered else { return [] }
+        let above = areas.map { naturalAbove(size, labeling: $0, alignment: alignment) }
+        let ordered = areas.indices.sorted {
+            (areas[$0].minY, areas[$0].minX) < (areas[$1].minY, areas[$1].minX)
+        }
+        var predecessor: [Int: Int] = [:]
+        for pos in ordered.indices {
+            let lower = ordered[pos]
+            if let upper = stackPredecessor(
+                for: lower, among: ordered[..<pos], areas: areas, above: above
+            ) {
+                predecessor[lower] = upper
+            }
+        }
+        return linearChains(
+            predecessor: predecessor, ordered: ordered, areas: areas, above: above
+        ).filter { $0.count >= 3 }
+    }
+
+    static func stackPredecessor(
+        for lower: Int, among candidates: ArraySlice<Int>, areas: [CGRect], above: [CGRect]
+    ) -> Int? {
+        let minPitch = HintGeometry.minCompactBadgeHeight + gap
+        var best: Int?
+        for upper in candidates {
+            guard areas[lower].minY >= areas[upper].maxY - 1,
+                  areas[lower].midY - areas[upper].midY >= minPitch,
+                  above[lower].minX - gap / 2 < above[upper].maxX,
+                  above[upper].minX - gap / 2 < above[lower].maxX else { continue }
+            let crowds = above[lower].insetBy(dx: -gap / 2, dy: -gap / 2).intersects(above[upper])
+                || above[lower].intersects(areas[upper])
+            guard crowds else { continue }
+            if let current = best {
+                let upperDist = abs(above[lower].minX - above[upper].minX)
+                let currentDist = abs(above[lower].minX - above[current].minX)
+                if areas[upper].maxY > areas[current].maxY
+                    || (areas[upper].maxY == areas[current].maxY && upperDist < currentDist) {
+                    best = upper
+                }
+            } else {
+                best = upper
+            }
+        }
+        return best
+    }
+
+    static func linearChains(
+        predecessor: [Int: Int], ordered: [Int], areas: [CGRect], above: [CGRect]
+    ) -> [[Int]] {
+        var successor: [Int: Int] = [:]
+        for lower in ordered {
+            guard let upper = predecessor[lower] else { continue }
+            if let existing = successor[upper] {
+                let lowerDelta = abs(above[lower].minX - above[upper].minX)
+                let existingDelta = abs(above[existing].minX - above[upper].minX)
+                let closer = areas[lower].minY < areas[existing].minY
+                    || (areas[lower].minY == areas[existing].minY && lowerDelta < existingDelta)
+                if !closer { continue }
+            }
+            successor[upper] = lower
+        }
+        let hasPredecessor = Set(successor.values)
+        var chains: [[Int]] = []
+        for start in ordered where !hasPredecessor.contains(start) {
+            var chain = [start]
+            while let next = successor[chain.last!] {
+                chain.append(next)
+            }
+            chains.append(chain)
+        }
+        return chains
+    }
+
+    static func stackBadgeSize(
+        _ size: CGSize, for chain: [Int], areas: [CGRect]
+    ) -> CGSize {
+        let minStep = zip(chain, chain.dropFirst())
+            .map { areas[$1].midY - areas[$0].midY }
+            .min() ?? size.height
+        let height = min(size.height, max(HintGeometry.minCompactBadgeHeight, floor(minStep - gap)))
+        return CGSize(width: size.width, height: height)
     }
 }
