@@ -14,17 +14,7 @@ struct SettingsView: View {
     /// Key combos bound more than once across every shortcut. Only the first
     /// registration of a duplicate actually works.
     private var conflicts: Set<Shortcut> {
-        let singles = [
-            settings.shortcut, settings.hintLeftShortcut, settings.hintRightShortcut,
-            settings.gridShortcut, settings.scrollShortcut, settings.textJumpShortcut,
-            settings.editInEditorShortcut, settings.menuSearchShortcut, settings.bookmarksShortcut,
-            settings.dismissNotificationsShortcut
-        ]
-        return ShortcutConflicts.conflicting(
-            singles.compactMap { $0 }
-                + settings.appShortcuts.compactMap(\.shortcut)
-                + settings.scriptShortcuts.compactMap(\.shortcut)
-        )
+        RegisteredShortcuts(settings: settings).editingConflicts
     }
 
     private func isConflicting(_ shortcut: Shortcut?) -> Bool {

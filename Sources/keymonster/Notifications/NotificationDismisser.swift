@@ -49,49 +49,34 @@ enum NotificationDismisser {
             log.info("dismiss notifications: Notification Center not running")
             return nil
         }
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(axApp, messagingTimeout)
+        let axApp = AXClient.application(pid: app.processIdentifier, timeout: messagingTimeout)
         // Windows only: the app element's children also include its menu bar,
         // whose Apple menu is hundreds of items with nothing to dismiss.
-        return (LiveNotificationTree(), LiveNotificationTree.windows(of: axApp))
+        let windows = AXClient.children(
+            of: axApp, attribute: kAXWindowsAttribute as String, timeout: messagingTimeout
+        )
+        return (LiveNotificationTree(timeout: messagingTimeout), windows)
     }
 }
 
 /// The live accessibility tree. Not isolated: the AX calls are plain C, and
 /// keeping the conformance free of an actor lets tests and callers use it anywhere.
 private struct LiveNotificationTree: NotificationTree {
+    let timeout: Float
+
     func children(of element: AXUIElement) -> [AXUIElement] {
-        Self.elements(of: element, attribute: kAXChildrenAttribute)
-    }
-
-    static func windows(of app: AXUIElement) -> [AXUIElement] {
-        elements(of: app, attribute: kAXWindowsAttribute)
-    }
-
-    private static func elements(of element: AXUIElement, attribute: String) -> [AXUIElement] {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
-              let array = value as? [AnyObject] else { return [] }
-        return array.compactMap {
-            guard CFGetTypeID($0) == AXUIElementGetTypeID() else { return nil }
-            return ($0 as! AXUIElement) // swiftlint:disable:this force_cast
-        }
+        AXClient.children(of: element, timeout: timeout)
     }
 
     func subrole(of element: AXUIElement) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &value) == .success
-        else { return nil }
-        return value as? String
+        AXClient.string(of: element, attribute: kAXSubroleAttribute as String)
     }
 
     func actionNames(of element: AXUIElement) -> [String] {
-        var names: CFArray?
-        guard AXUIElementCopyActionNames(element, &names) == .success else { return [] }
-        return names as? [String] ?? []
+        AXClient.actionNames(of: element)
     }
 
     func perform(_ action: String, on element: AXUIElement) -> Bool {
-        AXUIElementPerformAction(element, action as CFString) == .success
+        AXClient.perform(action, on: element) == .success
     }
 }

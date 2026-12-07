@@ -1,5 +1,8 @@
 import Carbon.HIToolbox
 import Foundation
+import os.log
+
+private let log = Logger(subsystem: "keymonster", category: "hotkeys")
 
 // Module-level globals so the C callback can reach them without captures. Keyed
 // by the hotkey id we assign at registration time, so a single handler can fan
@@ -46,11 +49,18 @@ final class HotkeyManager {
             _hotkeyCallbacks[id] = binding.action
             let hotkeyID = EventHotKeyID(signature: 0x434C5047 /* CLPG */, id: id)
             var ref: EventHotKeyRef?
-            RegisterEventHotKey(
+            let status = RegisterEventHotKey(
                 binding.shortcut.keyCode, binding.shortcut.carbonModifiers,
                 hotkeyID, GetApplicationEventTarget(), 0, &ref
             )
-            hotKeyRefs[id] = ref
+            if status == noErr, let ref {
+                hotKeyRefs[id] = ref
+            } else {
+                _hotkeyCallbacks.removeValue(forKey: id)
+                log.warning(
+                    "failed to register hotkey \(binding.shortcut.displayString, privacy: .public) (status \(status))"
+                )
+            }
         }
     }
 

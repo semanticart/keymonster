@@ -44,8 +44,6 @@ final class BookmarksFinderViewModel: ObservableObject {
         self.bookmarks = bookmarks
         self.providers = providers
         searchText = ""
-        refresh()
-        selectFirst()
         focusBump &+= 1
     }
 

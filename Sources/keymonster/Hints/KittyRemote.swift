@@ -128,33 +128,36 @@ enum KittyRemote {
     static func execute(
         _ executable: URL, _ arguments: [String], environment: [String: String]? = nil, timeout: TimeInterval
     ) -> Data? {
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        if let environment { process.environment = environment }
-        process.standardInput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        let stdout = Pipe()
-        process.standardOutput = stdout
+        let name = executable.lastPathComponent
+        let output: Subprocess.Output
         do {
-            try process.run()
+            output = try Subprocess.run(
+                executable,
+                arguments: arguments,
+                environment: environment,
+                timeout: timeout,
+                captureStdout: true,
+                captureStderr: true
+            )
         } catch {
-            log.error("\(executable.lastPathComponent, privacy: .public) failed to launch: \(error)")
+            log.error("\(name, privacy: .public) failed to launch: \(error)")
             return nil
         }
-        let watchdog = DispatchWorkItem { [process] in
-            if process.isRunning { process.terminate() }
-        }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
-        let data = (try? stdout.fileHandleForReading.readToEnd()) ?? Data()
-        process.waitUntilExit()
-        watchdog.cancel()
-        guard process.terminationStatus == 0 else {
-            let name = executable.lastPathComponent
-            log.info("\(name, privacy: .public) exited \(process.terminationStatus)")
+        if output.timedOut {
+            log.info("\(name, privacy: .public) timed out after \(timeout)s")
             return nil
         }
-        return data
+        guard output.status == 0 else {
+            let stderr = String(data: output.stderr, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if stderr.isEmpty {
+                log.info("\(name, privacy: .public) exited \(output.status)")
+            } else {
+                log.info("\(name, privacy: .public) exited \(output.status): \(stderr, privacy: .public)")
+            }
+            return nil
+        }
+        return output.stdout
     }
 }
 
@@ -248,13 +251,13 @@ enum KittyLinkScanner {
     /// Kitty exposes its window content as a single `AXTextArea` the size of the
     /// grid; that frame divided by the cell counts is the cell size.
     private static func textAreaFrame(of app: NSRunningApplication) -> CGRect? {
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        guard let window = AXHintTargetFinder.focusedWindow(of: axApp) else { return nil }
-        let children = AXHintTargetFinder.attributes(of: window, [kAXChildrenAttribute as String])
-        for child in AXHintTargetFinder.children(from: children[0]) {
-            let values = AXHintTargetFinder.attributes(of: child, [kAXRoleAttribute as String])
-            if values[0] as? String == "AXTextArea" { return AXHintTargetFinder.frame(of: child) }
+        guard let axApp = AXClient.application(app),
+              let window = AXClient.focusedWindow(of: axApp) else { return nil }
+        let children = AXClient.attributes(of: window, [kAXChildrenAttribute as String])
+        for child in AXClient.elements(from: children[0]) {
+            let values = AXClient.attributes(of: child, [kAXRoleAttribute as String])
+            if values[0] as? String == "AXTextArea" { return AXClient.frame(of: child) }
         }
-        return AXHintTargetFinder.frame(of: window)
+        return AXClient.frame(of: window)
     }
 }

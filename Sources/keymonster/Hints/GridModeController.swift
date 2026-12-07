@@ -165,7 +165,7 @@ final class GridModeController {
         MouseClicker.clickOnceOverlaySettles(at: point, button: shifted ? .right : .left)
     }
 
-    private func dismiss() {
+    func dismiss() {
         keyInput.stop()
         overlay.hide()
         regions = []

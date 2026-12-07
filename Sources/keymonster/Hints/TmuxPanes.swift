@@ -103,12 +103,13 @@ enum TmuxPanes {
 
     private static let candidates = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
 
+    static func executableURL() -> URL? {
+        candidates.first { FileManager.default.isExecutableFile(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+    }
+
     /// A runner for the tmux binary, or nil when none is installed in a usual place.
     static func runner(timeout: TimeInterval = 1) -> Runner? {
-        guard let path = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            return nil
-        }
-        let url = URL(fileURLWithPath: path)
+        guard let url = executableURL() else { return nil }
         return { KittyRemote.execute(url, $0, timeout: timeout) }
     }
 }

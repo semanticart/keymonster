@@ -60,6 +60,8 @@ final class HintModeController {
         // Terminals draw their text themselves, so the AX scan finds none of
         // its links; kitty's are read from its screen text instead.
         noticeTask?.cancel()
+        noticeTask = nil
+        overlay.hide()
         let scan = AXHintTargetFinder.scan()
         let frontmost = NSWorkspace.shared.frontmostApplication
         let findFiles = !filePathScript.isEmpty
@@ -192,7 +194,9 @@ final class HintModeController {
         }
     }
 
-    private func dismiss() {
+    func dismiss() {
+        noticeTask?.cancel()
+        noticeTask = nil
         keyInput.stop()
         overlay.hide()
         session = nil

@@ -84,14 +84,7 @@ extension ShortcutSheet {
     }
 
     init(_ input: ShortcutSheetInput) {
-        let everyShortcut = [
-            input.clipboard, input.hintLeft, input.hintRight, input.grid, input.scroll,
-            input.textJump, input.editInEditor, input.menuSearch, input.bookmarks,
-            input.dismissNotifications
-        ].compactMap { $0 }
-            + input.appShortcuts.filter { !$0.apps.isEmpty }.compactMap(\.shortcut)
-            + input.scripts.filter { !$0.isEmpty }.compactMap(\.shortcut)
-        let conflicts = ShortcutConflicts.conflicting(everyShortcut)
+        let conflicts = RegisteredShortcuts(input).conflicts
 
         func entry(_ title: String, _ detail: String, _ shortcut: Shortcut?) -> Entry {
             Entry(

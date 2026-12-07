@@ -46,7 +46,7 @@ enum HintScanRunner {
         app.activate()
         usleep(800_000)
 
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        let axApp = AXClient.application(pid: app.processIdentifier)
         if attrsMode == "both" || attrsMode == "enhanced" {
             AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         }
@@ -54,8 +54,8 @@ enum HintScanRunner {
             AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         }
 
-        guard let window = AXHintTargetFinder.focusedWindow(of: axApp),
-              let windowFrame = AXHintTargetFinder.frame(of: window) else {
+        guard let window = AXClient.focusedWindow(of: axApp),
+              let windowFrame = AXClient.frame(of: window) else {
             out += "ERROR: no focused window for \(app.bundleIdentifier ?? "?")\n"
             return
         }

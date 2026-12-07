@@ -1,8 +1,5 @@
 import SwiftUI
 import AppKit
-import os.log
-
-private let log = Logger(subsystem: "keymonster", category: "menu")
 
 /// The centered panel's contents: a full-width header with search, a split
 /// content area (left list + right detail), and a full-width footer.
@@ -10,84 +7,41 @@ struct MenuContent: View {
     @ObservedObject var history: ClipboardHistory
     @ObservedObject var model: HistoryViewModel
 
-    var onClose: () -> Void = {}
-
-    @FocusState private var searchFocused: Bool
+    var onActivate: (ClipItem) -> Void = { copyToPasteboard($0) }
 
     var body: some View {
-        VStack(spacing: 0) {
+        FinderPanelContainer(
+            size: FinderPanelSize.history,
+            focusBump: model.focusBump,
+            searchText: $model.searchText,
+            searchPlaceholder: "Search"
+        ) {
             header
-            Divider().opacity(0.4)
+        } content: {
             content
-            Divider().opacity(0.4)
+        } footer: {
             footer
         }
-        .frame(width: 620 * uiScale, height: 500 * uiScale)
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 16 * uiScale, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16 * uiScale, style: .continuous)
-                .strokeBorder(.primary.opacity(0.08), lineWidth: 1)
-        )
-        .onAppear { searchFocused = true }
-        .onChange(of: model.focusBump) { searchFocused = true }
     }
 
     // MARK: - Header
 
     private var header: some View {
-        VStack(spacing: 10 * uiScale) {
-            HStack(spacing: 10 * uiScale) {
-                AppIconView()
-                    .frame(width: 26 * uiScale, height: 26 * uiScale)
+        HStack(spacing: 10 * uiScale) {
+            AppIconView()
+                .frame(width: 26 * uiScale, height: 26 * uiScale)
 
-                VStack(alignment: .leading, spacing: 1 * uiScale) {
-                    Text("Clipboard History")
-                        .font(.system(size: 17 * uiScale, weight: .semibold))
-                    let count = history.items.count
-                    Text(history.items.isEmpty ? "Empty" : "\(count) item\(count == 1 ? "" : "s")")
-                        .font(.system(size: 12 * uiScale))
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
+            VStack(alignment: .leading, spacing: 1 * uiScale) {
+                Text("Clipboard History")
+                    .font(.system(size: 17 * uiScale, weight: .semibold))
+                let count = history.items.count
+                Text(history.items.isEmpty ? "Empty" : "\(count) item\(count == 1 ? "" : "s")")
+                    .font(.system(size: 12 * uiScale))
+                    .foregroundStyle(.secondary)
             }
 
-            searchField
+            Spacer()
         }
-        .padding(.horizontal, 18 * uiScale)
-        .padding(.vertical, 14 * uiScale)
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 7 * uiScale) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13 * uiScale))
-                .foregroundStyle(.secondary)
-
-            TextField("Search", text: $model.searchText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14 * uiScale))
-                .focused($searchFocused)
-
-            if !model.searchText.isEmpty {
-                Button {
-                    model.searchText = ""
-                    searchFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 13 * uiScale))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 10 * uiScale)
-        .padding(.vertical, 7 * uiScale)
-        .background(
-            RoundedRectangle(cornerRadius: 8 * uiScale, style: .continuous)
-                .fill(.primary.opacity(0.06))
-        )
     }
 
     // MARK: - Content
@@ -95,9 +49,17 @@ struct MenuContent: View {
     @ViewBuilder
     private var content: some View {
         if history.items.isEmpty {
-            emptyState
+            FinderCenteredMessage(
+                icon: "tray",
+                title: "No clipboard history yet",
+                subtitle: "Copy something to get started"
+            )
         } else if model.filteredItems.isEmpty {
-            noMatchesState
+            FinderCenteredMessage(
+                icon: "magnifyingglass",
+                title: "No matches",
+                subtitle: "Try a different search"
+            )
         } else {
             HStack(spacing: 0) {
                 leftPanel
@@ -118,8 +80,7 @@ struct MenuContent: View {
                             item: item,
                             isSelected: item.id == model.selectedID
                         ) {
-                            copyToPasteboard(item)
-                            onClose()
+                            onActivate(item)
                         }
                         .id(item.id)
                     }
@@ -148,39 +109,6 @@ struct MenuContent: View {
                 .foregroundStyle(.tertiary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-    }
-
-    // MARK: - Empty States
-
-    private var emptyState: some View {
-        centeredMessage(
-            icon: "tray",
-            title: "No clipboard history yet",
-            subtitle: "Copy something to get started"
-        )
-    }
-
-    private var noMatchesState: some View {
-        centeredMessage(
-            icon: "magnifyingglass",
-            title: "No matches",
-            subtitle: "Try a different search"
-        )
-    }
-
-    private func centeredMessage(icon: String, title: String, subtitle: String) -> some View {
-        VStack(spacing: 10 * uiScale) {
-            Image(systemName: icon)
-                .font(.system(size: 38 * uiScale, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text(title)
-                .font(.system(size: 16 * uiScale))
-                .foregroundStyle(.secondary)
-            Text(subtitle)
-                .font(.system(size: 12 * uiScale))
-                .foregroundStyle(.tertiary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Footer
@@ -214,11 +142,8 @@ private struct CompactHistoryRow: View {
     let isSelected: Bool
     let onTap: () -> Void
 
-    @State private var hovering = false
-    private var highlighted: Bool { hovering || isSelected }
-
     var body: some View {
-        Button(action: onTap) {
+        FinderSelectableRow(isSelected: isSelected, verticalPadding: 7, onTap: onTap) {
             HStack(spacing: 8 * uiScale) {
                 sourceIcon
                 Text(descriptor)
@@ -227,18 +152,6 @@ private struct CompactHistoryRow: View {
                     .truncationMode(.tail)
                     .foregroundStyle(.primary)
             }
-            .padding(.horizontal, 9 * uiScale)
-            .padding(.vertical, 7 * uiScale)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 7 * uiScale, style: .continuous)
-                    .fill(.tint.opacity(isSelected ? 0.25 : (hovering ? 0.18 : 0)))
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered in
-            withAnimation(.easeOut(duration: 0.12)) { hovering = isHovered }
         }
     }
 
@@ -253,7 +166,7 @@ private struct CompactHistoryRow: View {
         } else {
             Image(systemName: fallbackIcon)
                 .font(.system(size: 12 * uiScale))
-                .foregroundStyle(highlighted ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .frame(width: 16 * uiScale)
         }
     }

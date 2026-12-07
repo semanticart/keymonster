@@ -44,13 +44,12 @@ enum AXDumpRunner {
         }
         out += "app: \(app.bundleIdentifier ?? "?") pid \(app.processIdentifier)\n"
 
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        let axApp = AXClient.application(pid: app.processIdentifier)
+        AXClient.enableWebAccessibility(for: axApp)
 
         // Agents like Notification Center never have a focused window; dump
         // the app element itself so every window it owns shows up.
-        guard let window = AXHintTargetFinder.focusedWindow(of: axApp) else {
+        guard let window = AXClient.focusedWindow(of: axApp) else {
             out += dump(axApp)
             return
         }
@@ -60,14 +59,13 @@ enum AXDumpRunner {
     /// ` "title" "description" actions:[…]` — what an agent app's elements (e.g.
     /// Notification Center banners) are identified and driven by.
     private static func actionsAndLabel(of element: AXUIElement) -> String {
-        let labels = AXHintTargetFinder.attributes(of: element, [
+        let labels = AXClient.attributes(of: element, [
             kAXTitleAttribute as String, kAXDescriptionAttribute as String
         ])
         var text = labels.compactMap { $0 as? String }.filter { !$0.isEmpty }
             .map { " \"\($0.prefix(40))\"" }.joined()
-        var names: CFArray?
-        if AXUIElementCopyActionNames(element, &names) == .success,
-           let all = names as? [String], !all.isEmpty {
+        let all = AXClient.actionNames(of: element)
+        if !all.isEmpty {
             let shown = all.map { $0.replacingOccurrences(of: "\n", with: "|") }
             text += " actions:[\(shown.joined(separator: ","))]"
         }
@@ -84,7 +82,7 @@ enum AXDumpRunner {
         while let (element, depth) = stack.popLast(),
               count < maxElements, Date().timeIntervalSince(start) < timeBudget {
             count += 1
-            let values = AXHintTargetFinder.attributes(of: element, [
+            let values = AXClient.attributes(of: element, [
                 kAXRoleAttribute as String,
                 kAXSubroleAttribute as String,
                 kAXPositionAttribute as String,
@@ -94,11 +92,11 @@ enum AXDumpRunner {
             let role = values[0] as? String ?? "?"
             histogram[role, default: 0] += 1
             let subrole = (values[1] as? String).map { "/\($0)" } ?? ""
-            let frame = AXHintTargetFinder.frame(position: values[2], size: values[3])
+            let frame = AXClient.frame(position: values[2], size: values[3])
             let frameText = frame.map {
                 "(\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height)))"
             } ?? "(no frame)"
-            let children = AXHintTargetFinder.children(from: values[4])
+            let children = AXClient.elements(from: values[4])
 
             var names: CFArray?
             var scrollish = ""
@@ -108,7 +106,7 @@ enum AXDumpRunner {
                 if !hits.isEmpty { scrollish = " attrs:[\(hits.joined(separator: ","))]" }
             }
             if role == kAXScrollBarRole as String {
-                let state = AXHintTargetFinder.attributes(of: element, [
+                let state = AXClient.attributes(of: element, [
                     kAXEnabledAttribute as String,
                     kAXValueAttribute as String,
                     kAXOrientationAttribute as String
@@ -227,7 +225,7 @@ enum ScrollTestRunner {
         let rect = pane.frame.intersection(scan.windowFrame)
         let center = CGPoint(x: rect.midX, y: rect.midY)
         guard let marker = marker(in: pane.element, around: rect),
-              let before = AXHintTargetFinder.frame(of: marker) else {
+              let before = AXClient.frame(of: marker) else {
             return "ERROR: no trackable element inside the pane\n"
         }
 
@@ -315,14 +313,14 @@ enum ScrollTestRunner {
             head += 1
             // Near the pane's center on both axes — that's where the wheel
             // event lands, and a sidebar element wouldn't move with it.
-            if let frame = AXHintTargetFinder.frame(of: element),
+            if let frame = AXClient.frame(of: element),
                frame.height > 4, frame.height < 120,
                abs(frame.midY - rect.midY) < rect.height / 4,
                abs(frame.midX - rect.midX) < rect.width / 4 {
                 return element
             }
-            let values = AXHintTargetFinder.attributes(of: element, [kAXChildrenAttribute as String])
-            queue.append(contentsOf: AXHintTargetFinder.children(from: values[0]))
+            let values = AXClient.attributes(of: element, [kAXChildrenAttribute as String])
+            queue.append(contentsOf: AXClient.elements(from: values[0]))
         }
         return nil
     }

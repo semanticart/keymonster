@@ -4,6 +4,7 @@ import AppKit
 /// `NSRunningApplication` in production; a fake in tests.
 protocol TerminalInstance: AnyObject {
     var processIdentifier: pid_t { get }
+    var isTerminated: Bool { get }
     @discardableResult func terminate() -> Bool
 }
 

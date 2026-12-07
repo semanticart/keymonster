@@ -34,8 +34,8 @@ enum AXHintTargetFinder {
     }
 
     static func scan() -> Scan? {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              let axApp = AXClient.application(app) else { return nil }
 
         // Browsers and Electron apps only build an accessibility tree for their
         // web content once an assistive client asks for it. These app-level
@@ -44,11 +44,11 @@ enum AXHintTargetFinder {
         // acts on it, so the return value is not a usable signal — we classify
         // the app by its bundle instead. `AXPrewarmer` normally makes this ask on
         // app switch, so the tree is usually already built by now.)
-        AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXClient.enableWebAccessibility(for: axApp)
         let webBacked = WebApp.isWebBacked(app)
 
-        guard let window = focusedWindow(of: axApp), let windowFrame = frame(of: window) else {
+        guard let window = AXClient.focusedWindow(of: axApp),
+              let windowFrame = AXClient.frame(of: window) else {
             log.info("no focused window for \(app.bundleIdentifier ?? "?")")
             return nil
         }
@@ -90,15 +90,15 @@ enum AXHintTargetFinder {
             let element = queue[head]
             head += 1
 
-            let values = attributes(of: element, [
+            let values = AXClient.attributes(of: element, [
                 kAXRoleAttribute as String,
                 kAXPositionAttribute as String,
                 kAXSizeAttribute as String,
                 kAXChildrenAttribute as String
             ])
             let role = values[0] as? String
-            let elementFrame = frame(position: values[1], size: values[2])
-            let childElements = children(from: values[3])
+            let elementFrame = AXClient.frame(position: values[1], size: values[2])
+            let childElements = AXClient.elements(from: values[3])
 
             // A web area with children means Chromium/WebKit has built the
             // content subtree — the signal `scan` waits for.
@@ -130,98 +130,17 @@ enum AXHintTargetFinder {
     /// The frontmost app's focused window frame in AX coordinates, for overlays
     /// that don't need an element scan (grid mode).
     static func focusedWindowFrame() -> CGRect? {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        guard let window = focusedWindow(of: axApp) else {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              let axApp = AXClient.application(app) else { return nil }
+        guard let window = AXClient.focusedWindow(of: axApp) else {
             log.info("no focused window for \(app.bundleIdentifier ?? "?")")
             return nil
         }
-        return frame(of: window)
-    }
-
-    // MARK: - AX plumbing
-    // Internal (not private) so AXScrollPaneFinder can walk the same tree
-    // without duplicating the plumbing.
-
-    static func focusedWindow(of app: AXUIElement) -> AXUIElement? {
-        if let focused = element(of: app, attribute: kAXFocusedWindowAttribute) {
-            return focused
-        }
-        // No focused window (e.g. only a hovered panel): fall back to the first.
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success else {
-            return nil
-        }
-        return children(from: value).first
-    }
-
-    static func element(of parent: AXUIElement, attribute: String) -> AXUIElement? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(parent, attribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
-            return nil
-        }
-        return (value as! AXUIElement) // swiftlint:disable:this force_cast
-
-    }
-
-    static func frame(of element: AXUIElement) -> CGRect? {
-        let values = attributes(of: element, [kAXPositionAttribute as String, kAXSizeAttribute as String])
-        return frame(position: values[0], size: values[1])
-    }
-
-    /// Fetches several attributes in one IPC round trip. Failed attributes come
-    /// back as nil entries; a failed call comes back as all-nil.
-    static func attributes(of element: AXUIElement, _ names: [String]) -> [Any?] {
-        var values: CFArray?
-        let error = AXUIElementCopyMultipleAttributeValues(
-            element, names as CFArray, AXCopyMultipleAttributeOptions(), &values
-        )
-        guard error == .success, let array = values as? [AnyObject], array.count == names.count else {
-            return [Any?](repeating: nil, count: names.count)
-        }
-        return array.map { value -> Any? in
-            if value is NSNull { return nil }
-            if CFGetTypeID(value) == AXValueGetTypeID(),
-               AXValueGetType(value as! AXValue) == .axError { // swiftlint:disable:this force_cast
-                return nil
-            }
-            return value
-        }
-    }
-
-    static func frame(position: Any?, size: Any?) -> CGRect? {
-        guard let position = position as AnyObject?, let size = size as AnyObject?,
-              CFGetTypeID(position) == AXValueGetTypeID(),
-              CFGetTypeID(size) == AXValueGetTypeID() else {
-            return nil
-        }
-        var point = CGPoint.zero
-        var dimensions = CGSize.zero
-        // swiftlint:disable force_cast
-        guard AXValueGetValue(position as! AXValue, .cgPoint, &point),
-              AXValueGetValue(size as! AXValue, .cgSize, &dimensions) else {
-            return nil
-        }
-        // swiftlint:enable force_cast
-        return CGRect(origin: point, size: dimensions)
-    }
-
-    static func children(from value: Any?) -> [AXUIElement] {
-        guard let array = value as? [AnyObject] else { return [] }
-        return array.compactMap {
-            guard CFGetTypeID($0) == AXUIElementGetTypeID() else { return nil }
-            return ($0 as! AXUIElement) // swiftlint:disable:this force_cast
-        }
+        return AXClient.frame(of: window)
     }
 
     private static func isClickable(_ element: AXUIElement, role: String?) -> Bool {
         if let role, HintTargetFilter.clickableRoles.contains(role) { return true }
-        var names: CFArray?
-        guard AXUIElementCopyActionNames(element, &names) == .success,
-              let actions = names as? [String] else {
-            return false
-        }
-        return HintTargetFilter.isClickable(role: role, actions: actions)
+        return HintTargetFilter.isClickable(role: role, actions: AXClient.actionNames(of: element))
     }
 }

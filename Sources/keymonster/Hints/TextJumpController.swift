@@ -216,7 +216,7 @@ final class TextJumpController {
         AXFocusedText.setCursor(element, to: caret)
     }
 
-    private func dismiss() {
+    func dismiss() {
         keyInput.stop()
         overlay.hide()
         phase = .inactive

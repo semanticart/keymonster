@@ -7,93 +7,55 @@ import AppKit
 struct BookmarksFinderContent: View {
     @ObservedObject var model: BookmarksFinderViewModel
 
-    var onClose: () -> Void = {}
-
-    @FocusState private var searchFocused: Bool
-
-    private static let width: CGFloat = 540 * uiScale
-    private static let height: CGFloat = 460 * uiScale
+    var onActivate: (Bookmark) -> Void = { _ in }
 
     var body: some View {
-        VStack(spacing: 0) {
+        FinderPanelContainer(
+            size: FinderPanelSize.compact,
+            focusBump: model.focusBump,
+            searchText: $model.searchText,
+            searchPlaceholder: "Search or paste a query"
+        ) {
             header
-            Divider().opacity(0.4)
+        } content: {
             content
-            Divider().opacity(0.4)
+        } footer: {
             footer
         }
-        .frame(width: Self.width, height: Self.height)
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 16 * uiScale, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16 * uiScale, style: .continuous)
-                .strokeBorder(.primary.opacity(0.08), lineWidth: 1)
-        )
-        .onAppear { searchFocused = true }
-        .onChange(of: model.focusBump) { searchFocused = true }
     }
 
     // MARK: - Header
 
     private var header: some View {
-        VStack(spacing: 10 * uiScale) {
-            HStack(spacing: 10 * uiScale) {
-                Image(systemName: "command")
-                    .font(.system(size: 18 * uiScale))
-                    .foregroundStyle(.tint)
-                    .frame(width: 26 * uiScale, height: 26 * uiScale)
+        HStack(spacing: 10 * uiScale) {
+            Image(systemName: "command")
+                .font(.system(size: 18 * uiScale))
+                .foregroundStyle(.tint)
+                .frame(width: 26 * uiScale, height: 26 * uiScale)
 
-                Text("Palette")
-                    .font(.system(size: 17 * uiScale, weight: .semibold))
+            Text("Palette")
+                .font(.system(size: 17 * uiScale, weight: .semibold))
 
-                Spacer()
-            }
-
-            searchField
+            Spacer()
         }
-        .padding(.horizontal, 18 * uiScale)
-        .padding(.vertical, 14 * uiScale)
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 7 * uiScale) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13 * uiScale))
-                .foregroundStyle(.secondary)
-
-            TextField("Search or paste a query", text: $model.searchText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14 * uiScale))
-                .focused($searchFocused)
-
-            if !model.searchText.isEmpty {
-                Button {
-                    model.searchText = ""
-                    searchFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 13 * uiScale))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 10 * uiScale)
-        .padding(.vertical, 7 * uiScale)
-        .background(
-            RoundedRectangle(cornerRadius: 8 * uiScale, style: .continuous)
-                .fill(.primary.opacity(0.06))
-        )
     }
 
     // MARK: - Content
 
     @ViewBuilder
     private var content: some View {
-        if model.bookmarks.isEmpty && model.filteredBookmarks.isEmpty {
-            emptyState
+        if model.bookmarks.isEmpty && model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            FinderCenteredMessage(
+                icon: "bookmark",
+                title: "No bookmarks",
+                subtitle: "Add some from the Palette tab in Settings"
+            )
         } else if model.filteredBookmarks.isEmpty {
-            noMatchesState
+            FinderCenteredMessage(
+                icon: "magnifyingglass",
+                title: "No matches",
+                subtitle: "Try a different search"
+            )
         } else {
             list
         }
@@ -106,6 +68,7 @@ struct BookmarksFinderContent: View {
                     ForEach(model.filteredBookmarks) { bookmark in
                         BookmarkRow(bookmark: bookmark, isSelected: bookmark.id == model.selectedID) {
                             model.selectedID = bookmark.id
+                            onActivate(bookmark)
                         }
                         .id(bookmark.id)
                     }
@@ -119,39 +82,6 @@ struct BookmarksFinderContent: View {
                 }
             }
         }
-    }
-
-    // MARK: - Empty states
-
-    private var emptyState: some View {
-        centeredMessage(
-            icon: "bookmark",
-            title: "No bookmarks",
-            subtitle: "Add some from the Palette tab in Settings"
-        )
-    }
-
-    private var noMatchesState: some View {
-        centeredMessage(
-            icon: "magnifyingglass",
-            title: "No matches",
-            subtitle: "Try a different search"
-        )
-    }
-
-    private func centeredMessage(icon: String, title: String, subtitle: String) -> some View {
-        VStack(spacing: 10 * uiScale) {
-            Image(systemName: icon)
-                .font(.system(size: 38 * uiScale, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text(title)
-                .font(.system(size: 16 * uiScale))
-                .foregroundStyle(.secondary)
-            Text(subtitle)
-                .font(.system(size: 12 * uiScale))
-                .foregroundStyle(.tertiary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Footer
@@ -175,7 +105,6 @@ private struct BookmarkRow: View {
     let isSelected: Bool
     let onTap: () -> Void
 
-    @State private var hovering = false
     @ObservedObject private var favicons = FaviconStore.shared
 
     private var favicon: NSImage? {
@@ -200,7 +129,7 @@ private struct BookmarkRow: View {
     }
 
     var body: some View {
-        Button(action: onTap) {
+        FinderSelectableRow(isSelected: isSelected, verticalPadding: 6, onTap: onTap) {
             HStack(spacing: 8 * uiScale) {
                 faviconView
                 VStack(alignment: .leading, spacing: 1 * uiScale) {
@@ -216,18 +145,6 @@ private struct BookmarkRow: View {
                         .truncationMode(.middle)
                 }
             }
-            .padding(.horizontal, 9 * uiScale)
-            .padding(.vertical, 6 * uiScale)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 7 * uiScale, style: .continuous)
-                    .fill(.tint.opacity(isSelected ? 0.25 : (hovering ? 0.18 : 0)))
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.12)) { self.hovering = hovering }
         }
         .task(id: bookmark.url) {
             guard !bookmark.isLocalPath else { return }

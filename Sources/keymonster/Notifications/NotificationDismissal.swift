@@ -105,11 +105,13 @@ enum NotificationDismissal {
     /// notification that is dismissable is never descended into: a stack's
     /// `Clear All` already covers the banners inside it.
     static func targets<Tree: NotificationTree>(
-        in tree: Tree, roots: [Tree.Element], names: DismissNames
+        in tree: Tree, roots: [Tree.Element], names: DismissNames, maxNodes: Int = 5000
     ) -> [Target<Tree.Element>] {
         var found: [Target<Tree.Element>] = []
         var pending = roots.reversed().map { $0 }
-        while let element = pending.popLast() {
+        var visited = 0
+        while let element = pending.popLast(), visited < maxNodes {
+            visited += 1
             if tree.subrole(of: element)?.hasPrefix(subrolePrefix) == true,
                let action = dismissAction(in: tree.actionNames(of: element), names: names) {
                 found.append(Target(element: element, action: action))

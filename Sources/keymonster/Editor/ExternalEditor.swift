@@ -184,6 +184,8 @@ enum EditorWrapperScript {
     static let fileName = "edit.command"
 
     static func render(editor: String, textFile: String, statusFile: String, path: String?) -> String {
+        let quotedStatus = ShellQuote.single(statusFile)
+        let quotedTmp = ShellQuote.single(statusFile + ".tmp")
         var lines = [
             "#!/bin/sh",
             "# Written by Key Monster to run your editor on a text field's contents.",
@@ -194,10 +196,15 @@ enum EditorWrapperScript {
             lines.append("export PATH=\(ShellQuote.single(path))")
         }
         lines.append(contentsOf: [
+            "write_status() {",
+            "  if [ ! -e \(quotedStatus) ]; then",
+            "    printf '%s\\n' \"$1\" > \(quotedTmp) && /bin/mv -f \(quotedTmp) \(quotedStatus)",
+            "  fi",
+            "}",
+            "trap 'write_status 130; exit 130' HUP INT TERM",
             "\(editor) \(ShellQuote.single(textFile))",
             "status=$?",
-            "printf '%s\\n' \"$status\" > \(ShellQuote.single(statusFile + ".tmp")) "
-                + "&& /bin/mv -f \(ShellQuote.single(statusFile + ".tmp")) \(ShellQuote.single(statusFile))",
+            "write_status \"$status\"",
             "exit $status"
         ])
         return lines.joined(separator: "\n") + "\n"

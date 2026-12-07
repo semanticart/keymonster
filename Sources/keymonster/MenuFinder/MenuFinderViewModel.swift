@@ -8,7 +8,10 @@ import Foundation
 final class MenuFinderViewModel: ObservableObject {
     /// The current query. Editing it re-selects the best match.
     @Published var searchText: String = "" {
-        didSet { selectFirst() }
+        didSet {
+            refresh()
+            selectFirst()
+        }
     }
 
     /// The id of the keyboard-highlighted row, if any.
@@ -24,9 +27,8 @@ final class MenuFinderViewModel: ObservableObject {
     @Published private(set) var focusBump = 0
 
     /// The items matching the query, best match first (or all, in order).
-    var filteredItems: [MenuBarItem] {
-        MenuItemFilter.filter(items, query: searchText)
-    }
+    /// Cached because SwiftUI reads this multiple times per render.
+    @Published private(set) var filteredItems: [MenuBarItem] = []
 
     var selectedItem: MenuBarItem? {
         guard let selectedID else { return nil }
@@ -39,11 +41,10 @@ final class MenuFinderViewModel: ObservableObject {
         self.items = items
         self.appName = appName
         searchText = ""
-        selectFirst()
         focusBump &+= 1
     }
 
-    /// Move the highlight by `delta` rows through the filtered list, clamped to
+    /// Move the highlight by `delta` rows through the filtered list, wrapping at
     /// the ends (positive = down).
     func moveSelection(by delta: Int) {
         let items = filteredItems
@@ -61,6 +62,10 @@ final class MenuFinderViewModel: ObservableObject {
     /// looks up its AX element and presses it.
     func activateSelection() -> MenuBarItem? {
         selectedItem
+    }
+
+    private func refresh() {
+        filteredItems = MenuItemFilter.filter(items, query: searchText)
     }
 
     private func selectFirst() {

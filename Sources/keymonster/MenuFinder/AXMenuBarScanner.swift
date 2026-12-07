@@ -27,8 +27,11 @@ enum AXMenuBarScanner {
     private static let timeBudget: TimeInterval = 1.0
 
     static func scan(app: NSRunningApplication) -> Scan? {
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        guard let menuBar = element(of: axApp, attribute: kAXMenuBarAttribute) else {
+        guard let axApp = AXClient.application(app) else {
+            log.info("skipping menu bar scan for own process")
+            return nil
+        }
+        guard let menuBar = AXClient.element(of: axApp, attribute: kAXMenuBarAttribute as String) else {
             log.info("no menu bar for \(app.bundleIdentifier ?? "?")")
             return nil
         }
@@ -36,22 +39,27 @@ enum AXMenuBarScanner {
         var collector = Collector(deadline: Date().addingTimeInterval(timeBudget))
         // Skip the first top-level menu: it's the system Apple menu, whose items
         // (About This Mac, Sleep, …) belong to macOS, not the active app.
-        for topMenu in children(of: menuBar).dropFirst() {
-            let title = string(of: topMenu, attribute: kAXTitleAttribute) ?? ""
-            collector.walk(container: topMenu, path: title.isEmpty ? [] : [title], depth: 1)
+        for topMenu in AXClient.children(of: menuBar).dropFirst() {
+            guard collector.items.count < maxItems, Date() < collector.deadline else { break }
+            guard let menu = submenu(of: topMenu) else { continue }
+            let title = AXClient.string(of: topMenu, attribute: kAXTitleAttribute as String) ?? ""
+            collector.walk(menu: menu, path: title.isEmpty ? [] : [title], depth: 1)
         }
 
         log.debug("scanned \(collector.items.count) menu item(s) for \(app.bundleIdentifier ?? "?")")
         return Scan(
             items: collector.items,
             elements: collector.elements,
-            appName: app.localizedName ?? title(of: menuBar) ?? ""
+            appName: app.localizedName ?? AXClient.string(of: menuBar, attribute: kAXTitleAttribute as String) ?? ""
         )
     }
 
     /// Trigger a menu item by synthesizing its press action.
     static func press(_ element: AXUIElement) {
-        AXUIElementPerformAction(element, kAXPressAction as CFString)
+        let result = AXClient.perform(kAXPressAction as String, on: element)
+        if result != .success {
+            log.error("menu item press failed with AXError \(result.rawValue)")
+        }
     }
 
     // MARK: - Traversal
@@ -66,19 +74,19 @@ enum AXMenuBarScanner {
 
         init(deadline: Date) { self.deadline = deadline }
 
-        mutating func walk(container: AXUIElement, path: [String], depth: Int) {
+        mutating func walk(menu: AXUIElement, path: [String], depth: Int) {
             guard depth <= maxDepth, items.count < maxItems, Date() < deadline else { return }
-            guard let menu = submenu(of: container) else { return }
 
-            for item in children(of: menu) {
+            for item in AXClient.children(of: menu) {
                 guard items.count < maxItems, Date() < deadline else { return }
-                let title = (string(of: item, attribute: kAXTitleAttribute) ?? "")
+                guard isEnabled(item) else { continue }
+                let title = (AXClient.string(of: item, attribute: kAXTitleAttribute as String) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
 
-                if submenu(of: item) != nil {
+                if let sub = submenu(of: item) {
                     // A container: descend, extending the breadcrumb by its label.
-                    walk(container: item, path: title.isEmpty ? path : path + [title], depth: depth + 1)
-                } else if !title.isEmpty, isEnabled(item) {
+                    walk(menu: sub, path: title.isEmpty ? path : path + [title], depth: depth + 1)
+                } else if !title.isEmpty {
                     // An actionable leaf. Disabled items and separators (no title)
                     // are skipped — there's nothing to run.
                     items.append(MenuBarItem(id: nextID, path: path, title: title))
@@ -89,53 +97,16 @@ enum AXMenuBarScanner {
         }
     }
 
-    // MARK: - AX plumbing
-
     private static func submenu(of element: AXUIElement) -> AXUIElement? {
-        children(of: element).first { string(of: $0, attribute: kAXRoleAttribute) == kAXMenuRole }
-    }
-
-    private static func title(of menuBar: AXUIElement) -> String? {
-        string(of: menuBar, attribute: kAXTitleAttribute)
-    }
-
-    private static func element(of parent: AXUIElement, attribute: String) -> AXUIElement? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(parent, attribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
-            return nil
+        AXClient.children(of: element).first {
+            AXClient.string(of: $0, attribute: kAXRoleAttribute as String) == kAXMenuRole
         }
-        return (value as! AXUIElement) // swiftlint:disable:this force_cast
-    }
-
-    private static func children(of element: AXUIElement) -> [AXUIElement] {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success,
-              let array = value as? [AnyObject] else {
-            return []
-        }
-        return array.compactMap {
-            guard CFGetTypeID($0) == AXUIElementGetTypeID() else { return nil }
-            return ($0 as! AXUIElement) // swiftlint:disable:this force_cast
-        }
-    }
-
-    private static func string(of element: AXUIElement, attribute: String) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
-            return nil
-        }
-        return value as? String
     }
 
     /// Whether a menu item is actionable. Only an explicit `false` disables it;
     /// a missing or unreadable attribute is treated as enabled, so a quirk in one
     /// app can't silently blank the whole list.
     private static func isEnabled(_ element: AXUIElement) -> Bool {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &value) == .success else {
-            return true
-        }
-        return (value as? Bool) ?? true
+        AXClient.bool(of: element, attribute: kAXEnabledAttribute as String) ?? true
     }
 }

@@ -111,21 +111,21 @@ enum AXScrollPaneFinder {
     /// debug `scrollscan` command uses to exercise this exact code path
     /// against an app that isn't frontmost.
     static func scan(of chosenApp: NSRunningApplication? = nil) -> Scan? {
-        guard let app = chosenApp ?? NSWorkspace.shared.frontmostApplication else { return nil }
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        guard let app = chosenApp ?? NSWorkspace.shared.frontmostApplication,
+              let axApp = AXClient.application(app) else { return nil }
 
         // Same ask as the other finders: browsers only grow an accessibility
         // tree for web content once an assistive client requests it.
-        AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXClient.enableWebAccessibility(for: axApp)
 
-        guard let window = AXHintTargetFinder.focusedWindow(of: axApp),
-              let windowFrame = AXHintTargetFinder.frame(of: window) else {
+        guard let window = AXClient.focusedWindow(of: axApp),
+              let windowFrame = AXClient.frame(of: window) else {
             log.info("no focused window for \(app.bundleIdentifier ?? "?")")
             return nil
         }
 
         let start = Date()
+        let deadline = start.addingTimeInterval(timeBudget)
         var panes: [ScrollPane] = []
         var seenFrames: Set<String> = []
         // Each entry remembers the visible rect of its nearest pane ancestor,
@@ -135,11 +135,11 @@ enum AXScrollPaneFinder {
         var head = 0
         var pageURL: URL?
 
-        while head < queue.count, head < maxElements, Date().timeIntervalSince(start) < timeBudget {
+        while head < queue.count, head < maxElements, Date() < deadline {
             let (element, paneAbove) = queue[head]
             head += 1
 
-            let values = AXHintTargetFinder.attributes(of: element, [
+            let values = AXClient.attributes(of: element, [
                 kAXRoleAttribute as String,
                 kAXPositionAttribute as String,
                 kAXSizeAttribute as String,
@@ -147,16 +147,16 @@ enum AXScrollPaneFinder {
             ])
             let read = Read(
                 role: values[0] as? String,
-                frame: AXHintTargetFinder.frame(position: values[1], size: values[2]),
-                children: AXHintTargetFinder.children(from: values[3])
+                frame: AXClient.frame(position: values[1], size: values[2]),
+                children: AXClient.elements(from: values[3])
             )
 
             if pageURL == nil, read.role == "AXWebArea" {
-                pageURL = AXHintTargetFinder.attributes(of: element, ["AXURL"])[0] as? URL
+                pageURL = AXClient.attributes(of: element, ["AXURL"])[0] as? URL
             }
 
             let vetted = vet(
-                element, read: read, windowFrame: windowFrame,
+                element, read: read, bounds: ScanBounds(windowFrame: windowFrame, deadline: deadline),
                 paneAbove: paneAbove, seenFrames: &seenFrames
             )
             if let pane = vetted?.pane { panes.append(pane) }
@@ -182,6 +182,11 @@ enum AXScrollPaneFinder {
         let children: [AXUIElement]
     }
 
+    private struct ScanBounds {
+        let windowFrame: CGRect
+        let deadline: Date
+    }
+
     /// Vets one element as a pane candidate. nil means it wasn't a serious
     /// candidate at all; otherwise `visible` is the rect its descendants
     /// should treat as their nearest pane ancestor — set even when `pane` is
@@ -189,14 +194,14 @@ enum AXScrollPaneFinder {
     /// view filling it (an empty text view would otherwise re-qualify on the
     /// benefit of the doubt: it has no children to measure).
     private static func vet(
-        _ element: AXUIElement, read: Read, windowFrame: CGRect, paneAbove: CGRect?,
+        _ element: AXUIElement, read: Read, bounds: ScanBounds, paneAbove: CGRect?,
         seenFrames: inout Set<String>
     ) -> (pane: ScrollPane?, visible: CGRect)? {
         guard let role = read.role, ScrollPaneFilter.paneRoles.contains(role),
               let elementFrame = read.frame else {
             return nil
         }
-        let visible = elementFrame.intersection(windowFrame)
+        let visible = elementFrame.intersection(bounds.windowFrame)
         // `isUsable` also guards the key below: an off-window pane's
         // intersection is the null rect, whose infinite origin can't become
         // an Int.
@@ -209,14 +214,13 @@ enum AXScrollPaneFinder {
         // distinct rectangle is enough. The scrollability check goes last:
         // it's the only test costing extra AX round trips.
         let key = "\(Int(visible.minX)),\(Int(visible.minY)),\(Int(visible.width)),\(Int(visible.height))"
-        guard !seenFrames.contains(key),
-              ScrollPaneFilter.isScrollable(
-                  barEnabled: verticalScrollBarEnabled(of: element),
-                  content: contentUnion(of: read.children), pane: elementFrame
-              )
-        else {
-            return (nil, visible)
-        }
+        guard !seenFrames.contains(key) else { return (nil, visible) }
+        let barEnabled = verticalScrollBarEnabled(of: element)
+        let scrollable = barEnabled ?? ScrollPaneFilter.hasScrollableContent(
+            contentUnion(of: read.children, pane: elementFrame, deadline: bounds.deadline),
+            pane: elementFrame
+        )
+        guard scrollable else { return (nil, visible) }
         seenFrames.insert(key)
         return (ScrollPane(element: element, frame: elementFrame), visible)
     }
@@ -225,30 +229,37 @@ enum AXScrollPaneFinder {
     /// no scroll bar to ask (web panes, overlay-scroller setups that don't
     /// expose one).
     private static func verticalScrollBarEnabled(of element: AXUIElement) -> Bool? {
-        guard let bar = AXHintTargetFinder.element(
+        guard let bar = AXClient.element(
             of: element, attribute: kAXVerticalScrollBarAttribute as String
         ) else {
             return nil
         }
-        let values = AXHintTargetFinder.attributes(of: bar, [kAXEnabledAttribute as String])
+        let values = AXClient.attributes(of: bar, [kAXEnabledAttribute as String])
         return (values[0] as? NSNumber)?.boolValue
     }
 
     /// The union of the children's frames — how far the pane's materialized
     /// content actually reaches. Scroll bars are skipped: they hug the
-    /// viewport's full height whether or not anything can move.
-    private static func contentUnion(of children: [AXUIElement]) -> CGRect {
+    /// viewport's full height whether or not anything can move. Bounded and
+    /// short-circuits as soon as the union already proves scrollability.
+    private static func contentUnion(
+        of children: [AXUIElement], pane: CGRect, deadline: Date
+    ) -> CGRect {
         var union = CGRect.null
-        for child in children {
-            let values = AXHintTargetFinder.attributes(of: child, [
+        for child in children.prefix(maxElements) {
+            if Date() >= deadline { break }
+            let values = AXClient.attributes(of: child, [
                 kAXRoleAttribute as String,
                 kAXPositionAttribute as String,
                 kAXSizeAttribute as String
             ])
             if values[0] as? String == kAXScrollBarRole as String { continue }
-            if let frame = AXHintTargetFinder.frame(position: values[1], size: values[2]),
+            if let frame = AXClient.frame(position: values[1], size: values[2]),
                !frame.isEmpty {
                 union = union.union(frame)
+                if ScrollPaneFilter.hasScrollableContent(union, pane: pane) {
+                    return union
+                }
             }
         }
         return union
@@ -259,8 +270,8 @@ enum AXScrollPaneFinder {
     /// closed), which tells scroll mode to stand down.
     static func currentFrame(of pane: ScrollPane) -> CGRect? {
         guard pane.tracksElement else {
-            return AXHintTargetFinder.frame(of: pane.element) == nil ? nil : pane.frame
+            return AXClient.frame(of: pane.element) == nil ? nil : pane.frame
         }
-        return AXHintTargetFinder.frame(of: pane.element)
+        return AXClient.frame(of: pane.element)
     }
 }

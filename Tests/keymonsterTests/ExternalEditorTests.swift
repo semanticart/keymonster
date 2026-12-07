@@ -132,6 +132,28 @@ final class LoginShellEnvironmentTests: XCTestCase {
         XCTAssertEqual(env, ["PATH": "/opt/homebrew/bin:/usr/bin", "EDITOR": "nvim", "MULTI": "a\nb"])
     }
 
+    func testParsesNewlineTerminatedChatterAndSentinel() {
+        let withNewline = "Welcome!\nPATH=/opt/homebrew/bin\0EDITOR=vim\0"
+        XCTAssertEqual(
+            LoginShellEnvironment.parse(Data(withNewline.utf8)),
+            ["PATH": "/opt/homebrew/bin", "EDITOR": "vim"]
+        )
+
+        let withSentinel = "MOTD=ignored\nhello\0__KM_ENV__\0PATH=/usr/bin\0EDITOR=nano\0"
+        XCTAssertEqual(
+            LoginShellEnvironment.parse(Data(withSentinel.utf8)),
+            ["PATH": "/usr/bin", "EDITOR": "nano"]
+        )
+    }
+
+    func testCachedLoadsOnceAndCanBeReset() {
+        LoginShellEnvironment.resetCache()
+        let first = LoginShellEnvironment.cached()
+        let second = LoginShellEnvironment.cached()
+        XCTAssertFalse(first["PATH", default: ""].isEmpty)
+        XCTAssertEqual(first["PATH"], second["PATH"])
+    }
+
     func testLoadsFromARealShell() {
         let env = LoginShellEnvironment.load(shell: "/bin/sh")
         XCTAssertFalse(env["PATH", default: ""].isEmpty)
@@ -222,5 +244,28 @@ final class EditorWrapperScriptTests: XCTestCase {
         let result = try runWrapper(editor: "no-such-editor-anywhere", text: "x\n", path: "/usr/bin")
 
         XCTAssertEqual(result.status, "127")
+    }
+
+    func testSignalWritesNonZeroStatus() throws {
+        let textFile = dir.appendingPathComponent("text.txt").path
+        let statusFile = dir.appendingPathComponent("status").path
+        try "x\n".write(toFile: textFile, atomically: true, encoding: .utf8)
+        let script = EditorWrapperScript.render(
+            editor: "/bin/sleep 10 #", textFile: textFile, statusFile: statusFile, path: "/bin:/usr/bin"
+        )
+        let scriptPath = try writeExecutable(EditorWrapperScript.fileName, script)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: scriptPath)
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        usleep(100_000)
+        process.terminate()
+        process.waitUntilExit()
+
+        let status = try String(contentsOfFile: statusFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(status, "130")
     }
 }

@@ -41,7 +41,7 @@ struct KittyHealth: Equatable {
         guard environment.kittyPID != nil else {
             return KittyHealth(items: [Item(title: "Kitty", level: .healthy, detail: "Not running")])
         }
-        guard environment.socketPath != nil, let run = environment.run else {
+        guard environment.socketPath != nil else {
             return KittyHealth(items: [Item(
                 title: "Remote control socket", level: .problem,
                 detail: "Kitty isn't listening on a socket. Add `listen_on unix:/tmp/kitty` to "
@@ -52,6 +52,13 @@ struct KittyHealth: Equatable {
             return KittyHealth(items: [Item(
                 title: "kitten", level: .problem,
                 detail: "Couldn't find the kitten tool inside the kitty app."
+            )])
+        }
+        guard let run = environment.run else {
+            return KittyHealth(items: [Item(
+                title: "Remote control socket", level: .problem,
+                detail: "Kitty isn't listening on a socket. Add `listen_on unix:/tmp/kitty` to "
+                    + "kitty.conf and restart kitty."
             )])
         }
         guard let listing = run(["ls"]) else {
@@ -114,11 +121,10 @@ extension KittyHealth {
     }
 
     private static func tmuxTerminalFeatures() -> String? {
-        let candidates = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
-        guard let path = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }),
-              let output = KittyRemote.execute(
-                URL(fileURLWithPath: path), ["show", "-g", "terminal-features"], timeout: 1
-              ) else { return nil } // tmux isn't installed, or no server is running
+        guard let run = TmuxPanes.runner(timeout: 1),
+              let output = run(["show", "-g", "terminal-features"]) else {
+            return nil // tmux isn't installed, or no server is running
+        }
         return String(bytes: output, encoding: .utf8)
     }
 }

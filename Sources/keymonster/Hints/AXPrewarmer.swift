@@ -14,6 +14,8 @@ private let log = Logger(subsystem: "keymonster", category: "hints.prewarmer")
 /// by the time you reach for the hotkey, the content tree is already built.
 @MainActor
 final class AXPrewarmer {
+    private var warmedPIDs: Set<pid_t> = []
+
     func start() {
         // No activation notification fires for whatever is already frontmost at
         // launch, so warm it directly, then every app switched to afterward.
@@ -23,6 +25,10 @@ final class AXPrewarmer {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(appActivated(_:)),
             name: NSWorkspace.didActivateApplicationNotification, object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(appTerminated(_:)),
+            name: NSWorkspace.didTerminateApplicationNotification, object: nil
         )
     }
 
@@ -37,11 +43,20 @@ final class AXPrewarmer {
         enableAccessibility(for: app)
     }
 
+    @objc private func appTerminated(_ note: Notification) {
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+            return
+        }
+        warmedPIDs.remove(app.processIdentifier)
+    }
+
     private func enableAccessibility(for app: NSRunningApplication) {
-        guard WebApp.isWebBacked(app) else { return }
+        let pid = app.processIdentifier
+        guard !warmedPIDs.contains(pid),
+              let axApp = AXClient.application(app),
+              WebApp.isWebBacked(app) else { return }
+        warmedPIDs.insert(pid)
         log.debug("pre-warming \(app.bundleIdentifier ?? "?", privacy: .public)")
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXClient.enableWebAccessibility(for: axApp)
     }
 }

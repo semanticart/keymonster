@@ -55,7 +55,6 @@ final class HistoryViewModel: ObservableObject {
     /// focus the search field. Call this whenever the panel is shown.
     func prepareForPresentation() {
         searchText = ""
-        selectFirst()
         focusBump &+= 1
     }
 

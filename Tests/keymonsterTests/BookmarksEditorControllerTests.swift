@@ -15,6 +15,7 @@ final class BookmarksEditorControllerTests: XCTestCase {
         let processIdentifier: pid_t = 4242
         var launches: [TerminalLaunch] = []
         var terminated = false
+        var isTerminated: Bool { terminated }
 
         func terminate() -> Bool {
             terminated = true
@@ -167,6 +168,33 @@ final class BookmarksEditorControllerTests: XCTestCase {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
         }
         XCTAssertFalse(controller.isActive)
+    }
+
+    func testTerminalClosingWithoutStatusUnlocksSession() throws {
+        var finishCount = 0
+        let terminal = FakeTerminal()
+        var dependencies = BookmarksEditorController.Dependencies()
+        let url = bookmarksURL!
+        let kittyApp = kitty
+        dependencies.bookmarksFileURL = { url }
+        dependencies.editorCommand = { "/usr/bin/true" }
+        dependencies.editorTerminal = { kittyApp }
+        dependencies.quitTerminalWhenDone = { true }
+        dependencies.terminalAppURL = { URL(fileURLWithPath: "/Applications/\($0).app") }
+        dependencies.openTerminal = { launch, _, _ in
+            terminal.launches.append(launch)
+            return terminal // Deliberately never runs the script / writes status
+        }
+        dependencies.loginEnvironment = { ["PATH": "/usr/bin:/bin"] }
+
+        let controller = BookmarksEditorController(dependencies: dependencies)
+        controller.onFinish = { finishCount += 1 }
+        controller.trigger()
+        waitUntil("session becomes active") { controller.isActive }
+
+        terminal.terminated = true
+        waitUntil("controller clears session when terminal terminates") { !controller.isActive }
+        XCTAssertEqual(finishCount, 1)
     }
 
     // MARK: - Harness

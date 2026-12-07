@@ -240,7 +240,7 @@ final class ScrollModeController {
         showActivePane(session, index: index)
     }
 
-    private func dismiss() {
+    func dismiss() {
         scroller.cancel()
         keyInput.stop()
         overlay.hide()

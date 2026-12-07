@@ -68,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let externalEditor = ExternalEditorController()
     private let menuFinder = MenuFinderController()
     private let bookmarksFinder = BookmarksFinderController()
+    private let modeCoordinator = ModeCoordinator()
     private let scriptRunner = ScriptRunner()
     private let updater = Updater()
     private var cancellables: Set<AnyCancellable> = []
@@ -101,7 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watcher.start()
         self.watcher = watcher
 
-        panelController = PanelController(history: history)
+        let panelController = PanelController(history: history)
+        self.panelController = panelController
+        registerModesAndHotkeys(panelController: panelController)
 
         // Before the status menu is built, so it can offer "Check for Updates".
         updater.start()
@@ -110,18 +113,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = buildStatusMenu()
         statusItem = item
         applyStatusIcon()
-
-        // Re-register the full hotkey set on any settings change. objectWillChange
-        // fires before the new value lands, so we hop to the next runloop turn
-        // (receive(on:)) to read the settled values; re-registering wholesale on
-        // every change is harmless since HotkeyManager.register replaces the set.
-        AppSettings.shared.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.applyHotkeys()
-            }
-            .store(in: &cancellables)
-        applyHotkeys()
 
         if !AppSettings.shared.hasLaunched {
             AppSettings.shared.hasLaunched = true
@@ -193,7 +184,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleHistory() {
         log.debug("toggleHistory")
-        panelController?.toggle()
+        guard let panelController else { return }
+        modeCoordinator.toggle(panelController) { panelController.toggle() }
     }
 
     @objc func showSettings() {
@@ -228,6 +220,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The window follows the content's size by itself, growing downward
         // from where it was centered for the first tab — so after every
         // resize, slide it back up if a taller tab left it hanging off-screen.
+        if let oldObserver = settingsFitObserver {
+            NotificationCenter.default.removeObserver(oldObserver)
+        }
         settingsFitObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResizeNotification, object: win, queue: .main
         ) { [weak win] _ in
@@ -248,51 +243,91 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Hotkey
 
-    private func applyHotkeys() {
-        // While a shortcut is being recorded, register nothing: a combo that's
-        // mid-capture shouldn't also fire as a live global hotkey. This re-runs
-        // (via the objectWillChange subscription above) once recording ends.
-        guard !AppSettings.shared.suspendHotkeys else {
+    private func registerModesAndHotkeys(panelController: PanelController) {
+        for mode in [
+            panelController as DismissibleMode, hintMode, gridMode, scrollMode,
+            textJumpMode, menuFinder, bookmarksFinder
+        ] {
+            modeCoordinator.register(mode)
+        }
+
+        // Re-register hotkeys only when the RegisteredShortcuts snapshot actually
+        // changes, so editing non-shortcut settings never bounces Carbon hotkeys.
+        // objectWillChange fires before the new value lands, so we hop to the
+        // next runloop turn (receive(on:)) to read settled values.
+        AppSettings.shared.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .map { RegisteredShortcuts(settings: AppSettings.shared) }
+            .removeDuplicates()
+            .sink { [weak self] snapshot in
+                self?.applyHotkeys(from: snapshot)
+            }
+            .store(in: &cancellables)
+        applyHotkeys(from: RegisteredShortcuts(settings: AppSettings.shared))
+    }
+
+    private func applyHotkeys(from snapshot: RegisteredShortcuts) {
+        if snapshot.suspendHotkeys {
             log.info("hotkeys suspended while recording")
             hotkeyManager.register([])
             return
         }
-
-        // Order matters: when two entries share a shortcut, only the first one
-        // registered actually fires (see ShortcutConflicts), so this must match
-        // the order the settings UI lists them in (and previously registered them in).
-        let settings = AppSettings.shared
-        var entries: [(shortcut: Shortcut?, action: () -> Void)] = [
-            (settings.shortcut, { [weak self] in self?.panelController?.toggle() })
-        ]
-        for entry in settings.appShortcuts {
-            guard !entry.apps.isEmpty else { continue }
-            let apps = entry.apps
-            entries.append((entry.shortcut, { [weak self] in self?.appFocuser.focus(apps) }))
-        }
-        entries.append(contentsOf: [
-            (settings.hintLeftShortcut, { [weak self] in self?.hintMode.toggle(button: .left) }),
-            (settings.hintRightShortcut, { [weak self] in self?.hintMode.toggle(button: .right) }),
-            (settings.gridShortcut, { [weak self] in self?.gridMode.toggle() }),
-            (settings.scrollShortcut, { [weak self] in self?.scrollMode.toggle() }),
-            (settings.textJumpShortcut, { [weak self] in self?.textJumpMode.toggle() }),
-            (settings.editInEditorShortcut, { [weak self] in self?.externalEditor.trigger() }),
-            (settings.menuSearchShortcut, { [weak self] in self?.menuFinder.toggle() }),
-            (settings.bookmarksShortcut, { [weak self] in self?.bookmarksFinder.toggle() }),
-            (settings.dismissNotificationsShortcut, { NotificationDismisser.dismissAll() })
-        ])
-        for script in settings.scriptShortcuts {
-            guard !script.isEmpty else { continue }
-            entries.append((script.shortcut, { [scriptRunner] in scriptRunner.run(script) }))
-        }
-
-        let bindings = entries.compactMap { entry -> HotkeyBinding? in
-            guard let shortcut = entry.shortcut else { return nil }
-            return HotkeyBinding(shortcut: shortcut, action: entry.action)
-        }
-
+        let bindings = snapshot.bindings(handlers: makeHotkeyHandlers())
         log.info("registering \(bindings.count) hotkey(s)")
         hotkeyManager.register(bindings)
+    }
+
+    private func makeHotkeyHandlers() -> RegisteredShortcuts.Handlers {
+        RegisteredShortcuts.Handlers(
+            clipboard: { [weak self] in
+                guard let self, let panel = self.panelController else { return }
+                self.modeCoordinator.toggle(panel) { panel.toggle() }
+            },
+            focusApps: { [weak self] apps in
+                self?.modeCoordinator.dismissAll()
+                self?.appFocuser.focus(apps)
+            },
+            hintLeft: { [weak self] in
+                guard let self else { return }
+                self.modeCoordinator.toggle(self.hintMode) { self.hintMode.toggle(button: .left) }
+            },
+            hintRight: { [weak self] in
+                guard let self else { return }
+                self.modeCoordinator.toggle(self.hintMode) { self.hintMode.toggle(button: .right) }
+            },
+            grid: { [weak self] in
+                guard let self else { return }
+                self.modeCoordinator.toggle(self.gridMode) { self.gridMode.toggle() }
+            },
+            scroll: { [weak self] in
+                guard let self else { return }
+                self.modeCoordinator.toggle(self.scrollMode) { self.scrollMode.toggle() }
+            },
+            textJump: { [weak self] in
+                guard let self else { return }
+                self.modeCoordinator.toggle(self.textJumpMode) { self.textJumpMode.toggle() }
+            },
+            editInEditor: { [weak self] in
+                self?.modeCoordinator.dismissAll()
+                self?.externalEditor.trigger()
+            },
+            menuSearch: { [weak self] in
+                guard let self else { return }
+                self.modeCoordinator.toggle(self.menuFinder) { self.menuFinder.toggle() }
+            },
+            bookmarks: { [weak self] in
+                guard let self else { return }
+                self.modeCoordinator.toggle(self.bookmarksFinder) { self.bookmarksFinder.toggle() }
+            },
+            dismissNotifications: { [weak self] in
+                self?.modeCoordinator.dismissAll()
+                NotificationDismisser.dismissAll()
+            },
+            runScript: { [weak self, scriptRunner] script in
+                self?.modeCoordinator.dismissAll()
+                scriptRunner.run(script)
+            }
+        )
     }
 }
 

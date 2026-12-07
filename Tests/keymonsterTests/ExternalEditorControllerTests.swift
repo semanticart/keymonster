@@ -37,6 +37,7 @@ final class ExternalEditorControllerTests: XCTestCase {
         let processIdentifier: pid_t = 4242
         var launches: [TerminalLaunch] = []
         var terminated = false
+        var isTerminated: Bool { terminated }
 
         func terminate() -> Bool {
             terminated = true
@@ -194,6 +195,41 @@ final class ExternalEditorControllerTests: XCTestCase {
         XCTAssertFalse(terminal.terminated, "Terminal.app was the user's already; nothing of ours to quit")
     }
 
+    func testAbandoningEditTerminatesLateTerminalAndDoesNotApplyOldResult() throws {
+        let field = FakeField(raw: original, whole: original, acceptsAXWrite: true)
+        let slowEditor = directory.appendingPathComponent("slow.sh")
+        try """
+        #!/bin/sh
+        sleep 0.3
+        /usr/bin/sed -i '' 's/buddy/stale/' "$1"
+        """.write(to: slowEditor, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: slowEditor.path)
+
+        let fastEditor = try editorScript()
+        final class EditorBox: @unchecked Sendable { var path: String; init(_ path: String) { self.path = path } }
+        let currentEditor = EditorBox(slowEditor.path)
+        var dependencies = makeDependencies(field, editor: "")
+        dependencies.editorCommand = { currentEditor.path }
+        let controller = ExternalEditorController(dependencies: dependencies)
+        controller.reportFailure = { field.failures.append($0) }
+
+        controller.trigger()
+        XCTAssertTrue(controller.isActive)
+
+        currentEditor.path = fastEditor
+        // Re-triggering the same controller abandons the first edit.
+        controller.trigger()
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while controller.isActive && Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        XCTAssertFalse(controller.isActive)
+        // Wait past slow.sh's exit to confirm it never writes "stale".
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
+        XCTAssertFalse(field.axWrites.contains { $0.contains("stale") })
+        XCTAssertEqual(field.axWrites, [edited])
+    }
+
     // MARK: - Harness
 
     private var capturePath: URL { directory.appendingPathComponent("editor-saw.txt") }
@@ -217,6 +253,19 @@ final class ExternalEditorControllerTests: XCTestCase {
         _ field: FakeField, editor: String,
         terminal: AppRef? = nil, host: FakeTerminal? = nil, quitTerminal: Bool = true
     ) -> ExternalEditorController {
+        let dependencies = makeDependencies(
+            field, editor: editor, terminal: terminal, host: host, quitTerminal: quitTerminal
+        )
+        let controller = ExternalEditorController(dependencies: dependencies)
+        controller.reportFailure = { field.failures.append($0) }
+        controller.terminalQuitDelay = 0.05
+        return controller
+    }
+
+    private func makeDependencies(
+        _ field: FakeField, editor: String,
+        terminal: AppRef? = nil, host: FakeTerminal? = nil, quitTerminal: Bool = true
+    ) -> ExternalEditorController.Dependencies {
         var dependencies = ExternalEditorController.Dependencies()
         dependencies.isTrusted = { true }
         dependencies.requestAccess = { XCTFail("should not ask for access when trusted") }
@@ -242,10 +291,7 @@ final class ExternalEditorControllerTests: XCTestCase {
         }
         let home = directory.path
         dependencies.loginEnvironment = { ["PATH": "/usr/bin:/bin", "HOME": home] }
-        let controller = ExternalEditorController(dependencies: dependencies)
-        controller.reportFailure = { field.failures.append($0) }
-        controller.terminalQuitDelay = 0.05
-        return controller
+        return dependencies
     }
 
     /// Fires the hotkey and pumps the main run loop until the edit is over:

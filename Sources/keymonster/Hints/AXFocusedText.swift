@@ -50,7 +50,7 @@ enum AXFocusedText {
     static func focused() -> Focus? {
         armWebAccessibility()
         guard let element = focusedElement(), caretIsSettable(element),
-              let value = axString(element, kAXValueAttribute) else {
+              let value = AXClient.string(of: element, attribute: kAXValueAttribute as String) else {
             return nil
         }
         return Focus(element: element, value: value)
@@ -89,7 +89,7 @@ enum AXFocusedText {
     /// structure (see `ParagraphText`). `Focus.value` stays the raw value:
     /// text jump indexes into it with AX offsets, which the raw value matches.
     static func wholeValue(of element: AXUIElement) -> String? {
-        guard let value = axString(element, kAXValueAttribute) else { return nil }
+        guard let value = AXClient.string(of: element, attribute: kAXValueAttribute as String) else { return nil }
         return ParagraphText.wholeText(value: value, of: element, in: LiveAXTextTree())
     }
 
@@ -102,7 +102,7 @@ enum AXFocusedText {
     /// *plus* an empty paragraph, which only the paragraph-aware read can see.
     @discardableResult
     static func setValue(_ element: AXUIElement, to text: String) -> Bool {
-        guard isSettable(element, kAXValueAttribute) else { return false }
+        guard AXClient.isSettable(element, kAXValueAttribute as String) else { return false }
         let error = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
         return error == .success && wholeValue(of: element) == text
     }
@@ -124,37 +124,30 @@ enum AXFocusedText {
     /// happened to have visited. Apps that don't understand these return an
     /// error, which is fine to ignore.
     private static func armWebAccessibility() {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return }
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              let axApp = AXClient.application(app) else { return }
+        AXClient.enableWebAccessibility(for: axApp)
     }
 
     /// The deepest focused element. The system-wide query is the usual path;
     /// some apps only answer it on their own application element, so fall back
     /// to the frontmost app's focused element.
     private static func focusedElement() -> AXUIElement? {
-        let system = AXUIElementCreateSystemWide()
-        if let element = axElement(system, kAXFocusedUIElementAttribute) {
+        let system = AXClient.systemWide()
+        if let element = AXClient.element(of: system, attribute: kAXFocusedUIElementAttribute as String) {
             return element
         }
-        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        return axElement(axApp, kAXFocusedUIElementAttribute)
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              let axApp = AXClient.application(app) else { return nil }
+        return AXClient.element(of: axApp, attribute: kAXFocusedUIElementAttribute as String)
     }
 
     /// Whether the caret can be moved on this element — a reliable proxy for
     /// "this is an editable field". Native fields expose `AXSelectedTextRange`;
     /// web fields expose `AXSelectedTextMarkerRange`.
     private static func caretIsSettable(_ element: AXUIElement) -> Bool {
-        isSettable(element, kAXSelectedTextRangeAttribute)
-            || isSettable(element, "AXSelectedTextMarkerRange")
-    }
-
-    private static func isSettable(_ element: AXUIElement, _ attribute: String) -> Bool {
-        var settable = DarwinBoolean(false)
-        let error = AXUIElementIsAttributeSettable(element, attribute as CFString, &settable)
-        return error == .success && settable.boolValue
+        AXClient.isSettable(element, kAXSelectedTextRangeAttribute as String)
+            || AXClient.isSettable(element, "AXSelectedTextMarkerRange")
     }
 }
 
@@ -163,27 +156,19 @@ enum AXFocusedText {
 /// the search stay pure.
 struct LiveAXTextTree: AXTextTree {
     func children(of element: AXUIElement) -> [AXUIElement] {
-        guard let value = axCopy(element, kAXChildrenAttribute),
-              let array = value as? [AnyObject] else {
-            return []
-        }
-        return array.compactMap {
-            CFGetTypeID($0) == AXUIElementGetTypeID()
-                ? ($0 as! AXUIElement) // swiftlint:disable:this force_cast
-                : nil
-        }
+        AXClient.children(of: element)
     }
 
     func stringValue(of element: AXUIElement) -> String? {
-        axString(element, kAXValueAttribute)
+        AXClient.string(of: element, attribute: kAXValueAttribute as String)
     }
 
     func role(of element: AXUIElement) -> String? {
-        axString(element, kAXRoleAttribute)
+        AXClient.string(of: element, attribute: kAXRoleAttribute as String)
     }
 
     func description(of element: AXUIElement) -> String? {
-        axString(element, kAXDescriptionAttribute)
+        AXClient.string(of: element, attribute: kAXDescriptionAttribute as String)
     }
 
     /// Correct when asked on a native field or on a web leaf `AXStaticText`.
@@ -193,8 +178,8 @@ struct LiveAXTextTree: AXTextTree {
     func bounds(of element: AXUIElement, at offset: Int) -> CGRect? {
         var range = CFRange(location: offset, length: 1)
         guard let rangeValue = AXValueCreate(.cfRange, &range),
-              let value = axCopyParameterized(
-                  element, kAXBoundsForRangeParameterizedAttribute, rangeValue
+              let value = AXClient.copyParameterized(
+                  element, kAXBoundsForRangeParameterizedAttribute as String, parameter: rangeValue
               ),
               CFGetTypeID(value) == AXValueGetTypeID() else {
             return nil
@@ -203,40 +188,6 @@ struct LiveAXTextTree: AXTextTree {
         guard AXValueGetValue(value as! AXValue, .cgRect, &rect) else { // swiftlint:disable:this force_cast
             return nil
         }
-        return rect
+        return AXClient.validatedFrame(origin: rect.origin, size: rect.size)
     }
-}
-
-// MARK: - AX plumbing
-
-private func axElement(_ parent: AXUIElement, _ attribute: String) -> AXUIElement? {
-    guard let value = axCopy(parent, attribute),
-          CFGetTypeID(value) == AXUIElementGetTypeID() else {
-        return nil
-    }
-    return (value as! AXUIElement) // swiftlint:disable:this force_cast
-}
-
-private func axString(_ element: AXUIElement, _ attribute: String) -> String? {
-    axCopy(element, attribute) as? String
-}
-
-private func axCopy(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
-    var value: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
-        return nil
-    }
-    return value
-}
-
-private func axCopyParameterized(
-    _ element: AXUIElement, _ attribute: String, _ parameter: CFTypeRef
-) -> CFTypeRef? {
-    var value: CFTypeRef?
-    guard AXUIElementCopyParameterizedAttributeValue(
-        element, attribute as CFString, parameter, &value
-    ) == .success else {
-        return nil
-    }
-    return value
 }

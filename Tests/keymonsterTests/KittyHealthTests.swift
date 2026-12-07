@@ -89,6 +89,12 @@ final class KittyHealthTests: XCTestCase {
     func testMissingKittenIsAProblem() {
         let report = KittyHealth.check(environment(kitten: false, listing: lsOutput()))
         XCTAssertEqual(report.firstIssue?.level, .problem)
+        XCTAssertEqual(report.firstIssue?.title, "kitten")
+
+        let liveLikeEnv = KittyHealth.Environment(
+            kittyPID: 1, socketPath: "/tmp/kitty-1", kittenExists: false, run: nil, tmuxTerminalFeatures: nil
+        )
+        XCTAssertEqual(KittyHealth.check(liveLikeEnv).firstIssue?.title, "kitten")
     }
 
     func testRefusedConnectionPointsAtAllowRemoteControl() {
