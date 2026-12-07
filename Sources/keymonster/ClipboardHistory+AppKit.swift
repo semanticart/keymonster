@@ -20,24 +20,44 @@ func iconForBundleID(_ bundleID: String?) -> NSImage? {
     return icon
 }
 
+private let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47]
+
+private func isPNGData(_ data: Data) -> Bool {
+    data.count >= pngSignature.count && data.prefix(pngSignature.count).elementsEqual(pngSignature)
+}
+
 /// Writes a clip's content onto the general pasteboard. The watcher will see the
 /// write and move the item to the top (most-recently-used).
 @MainActor
-func copyToPasteboard(_ item: ClipItem) {
+func copyToPasteboard(_ item: ClipItem, history: ClipboardHistory? = nil) {
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
     switch item.content {
     case .text(let text):
         pasteboard.setString(text, forType: .string)
-        if let data = item.richTextData, let typeStr = item.richTextType {
-            pasteboard.setData(data, forType: NSPasteboard.PasteboardType(rawValue: typeStr))
+        let rich = history?.richText(for: item)
+            ?? item.richTextData.flatMap { data in item.richTextType.map { (data, $0) } }
+        if let rich {
+            pasteboard.setData(rich.data, forType: NSPasteboard.PasteboardType(rawValue: rich.type))
         }
     case .image(let data):
-        if let image = NSImage(data: data) {
-            pasteboard.writeObjects([image])
+        writeImageBytes(data, to: pasteboard)
+    case .storedImage:
+        if let data = history?.imageData(for: item) {
+            writeImageBytes(data, to: pasteboard)
         }
     case .fileURLs(let urls):
         pasteboard.writeObjects(urls as [NSURL])
+    }
+}
+
+private func writeImageBytes(_ data: Data, to pasteboard: NSPasteboard) {
+    if isPNGData(data) {
+        pasteboard.setData(data, forType: .png)
+    } else if pasteboard.setData(data, forType: .tiff) {
+        return
+    } else if let image = NSImage(data: data) {
+        pasteboard.writeObjects([image])
     }
 }
 

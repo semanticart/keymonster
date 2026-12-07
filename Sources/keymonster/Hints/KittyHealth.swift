@@ -110,13 +110,23 @@ extension KittyHealth {
             $0.bundleIdentifier == KittyRemote.bundleID ? $0 : nil
         } ?? NSRunningApplication.runningApplications(withBundleIdentifier: KittyRemote.bundleID).first
 
-        let kitten = kitty?.bundleURL?.appendingPathComponent("Contents/MacOS/kitten")
+        return live(pid: kitty?.processIdentifier, bundleURL: kitty?.bundleURL)
+    }
+
+    static func live(pid: pid_t?, bundleURL: URL?) -> KittyHealth {
+        let socketPath = pid.flatMap { KittySocket.discover(pid: $0) }
+        let kitten = bundleURL?.appendingPathComponent("Contents/MacOS/kitten")
+        let kittenExists = kitten.map { FileManager.default.isExecutableFile(atPath: $0.path) } ?? false
+        let run = (kittenExists ? kitten : nil).flatMap { kittenURL in
+            socketPath.map { KittyRemote.runner(kitten: kittenURL, socketPath: $0) }
+        }
+        let tmuxFeatures = (pid != nil && socketPath != nil && kittenExists) ? tmuxTerminalFeatures() : nil
         return check(Environment(
-            kittyPID: kitty?.processIdentifier,
-            socketPath: kitty.flatMap { KittySocket.discover(pid: $0.processIdentifier) },
-            kittenExists: kitten.map { FileManager.default.isExecutableFile(atPath: $0.path) } ?? false,
-            run: kitty.flatMap { KittyRemote.runner(for: $0, logMissingSocket: false) },
-            tmuxTerminalFeatures: tmuxTerminalFeatures()
+            kittyPID: pid,
+            socketPath: socketPath,
+            kittenExists: kittenExists,
+            run: run,
+            tmuxTerminalFeatures: tmuxFeatures
         ))
     }
 

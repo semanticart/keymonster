@@ -33,7 +33,7 @@ enum TerminalLinks {
         pattern: "(?:https?|file)://[^\\s<>\"'`\\u2500-\\u257F]+"
     )
 
-    private struct Cell {
+    fileprivate struct Cell {
         let character: Character
         let row: Int
         let column: Int
@@ -46,19 +46,63 @@ enum TerminalLinks {
         let color: String?
     }
 
-    private struct Hyperlink {
+    fileprivate struct Hyperlink {
         let url: String
         var cells: [Int] = []
     }
 
-    static func find(inANSI text: String, columns: Int) -> [TerminalLink] {
-        guard columns > 0 else { return [] }
-        let (cells, hyperlinks) = layOut(text, columns: columns)
-        var links = hyperlinks.compactMap { link -> TerminalLink? in
-            guard !link.cells.isEmpty else { return nil }
-            return TerminalLink(url: link.url, spans: spans(of: link.cells.map { cells[$0] }))
+    /// Parsed and laid-out terminal screen, reusable across URL/hyperlink, file-path,
+    /// and `!` suggestion scans so escapes and UTF-16 offsets are only walked once.
+    struct Layout {
+        let columns: Int
+        fileprivate let cells: [Cell]
+        fileprivate let hyperlinks: [Hyperlink]
+        let haystack: String
+        fileprivate let cellUTF16Starts: [Int]
+
+        func spans(forUTF16Start location: Int, end: Int) -> [CellSpan] {
+            let covered = TerminalLinks.cellRange(in: cellUTF16Starts, from: location, to: end)
+            guard !covered.isEmpty else { return [] }
+            return TerminalLinks.spans(of: cells[covered])
         }
-        links += bareURLs(in: cells)
+    }
+
+    static func layout(inANSI text: String, columns: Int) -> Layout {
+        guard columns > 0 else {
+            return Layout(columns: columns, cells: [], hyperlinks: [], haystack: "", cellUTF16Starts: [])
+        }
+        let (cells, hyperlinks) = layOut(text, columns: columns)
+        var haystack = ""
+        var starts: [Int] = []
+        starts.reserveCapacity(cells.count)
+        var utf16Offset = 0
+        for cell in cells {
+            if cell.startsLine {
+                haystack.append("\n")
+                utf16Offset += 1
+            }
+            starts.append(utf16Offset)
+            let char: Character = cell.hyperlink == nil ? cell.character : "\n"
+            haystack.append(char)
+            utf16Offset += char.utf16.count
+        }
+        return Layout(
+            columns: columns, cells: cells, hyperlinks: hyperlinks,
+            haystack: haystack, cellUTF16Starts: starts
+        )
+    }
+
+    static func find(inANSI text: String, columns: Int) -> [TerminalLink] {
+        find(in: layout(inANSI: text, columns: columns))
+    }
+
+    static func find(in layout: Layout) -> [TerminalLink] {
+        guard layout.columns > 0 else { return [] }
+        var links = layout.hyperlinks.compactMap { link -> TerminalLink? in
+            guard !link.cells.isEmpty else { return nil }
+            return TerminalLink(url: link.url, spans: spans(of: link.cells.map { layout.cells[$0] }))
+        }
+        links += bareURLs(in: layout)
         return links.sorted { lhs, rhs in
             guard let left = lhs.spans.first, let right = rhs.spans.first else { return false }
             return (left.row, left.startColumn) < (right.row, right.startColumn)
@@ -208,27 +252,37 @@ enum TerminalLinks {
 
     // MARK: - Bare URLs
 
+    /// Binary-searches sorted `starts` for the contiguous cell index range overlapping `[location, end)`.
+    private static func cellRange(in starts: [Int], from location: Int, to end: Int) -> Range<Int> {
+        guard location < end, !starts.isEmpty else { return 0..<0 }
+        let lowerBound = firstIndex(in: starts, notLessThan: location, from: 0)
+        let upperBound = firstIndex(in: starts, notLessThan: end, from: lowerBound)
+        return lowerBound..<upperBound
+    }
+
+    private static func firstIndex(in starts: [Int], notLessThan target: Int, from initialLow: Int) -> Int {
+        var low = initialLow
+        var high = starts.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if starts[mid] < target { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
+
     /// URLs printed as plain text, searched with the hyperlink cells blanked out
     /// and a newline at every hard break so a match can't run across either.
     /// Soft-wrapped rows stay joined, which is how a wrapped URL is found whole.
-    private static func bareURLs(in cells: [Cell]) -> [TerminalLink] {
-        var haystack = ""
-        var starts: [Int] = []  // UTF-16 offset of each cell in `haystack`
-        for cell in cells {
-            if cell.startsLine { haystack.append("\n") }
-            starts.append(haystack.utf16.count)
-            haystack.append(cell.hyperlink == nil ? cell.character : "\n")
-        }
-
-        let whole = NSRange(location: 0, length: haystack.utf16.count)
-        return urlPattern.matches(in: haystack, range: whole).compactMap { match in
-            guard let range = Range(match.range, in: haystack) else { return nil }
-            let url = trimmed(String(haystack[range]))
+    private static func bareURLs(in layout: Layout) -> [TerminalLink] {
+        let whole = NSRange(location: 0, length: layout.haystack.utf16.count)
+        return urlPattern.matches(in: layout.haystack, range: whole).compactMap { match in
+            guard let range = Range(match.range, in: layout.haystack) else { return nil }
+            let url = trimmed(String(layout.haystack[range]))
             guard !url.isEmpty else { return nil }
             let end = match.range.location + url.utf16.count
-            let covered = cells.indices.filter { starts[$0] >= match.range.location && starts[$0] < end }
-            guard !covered.isEmpty else { return nil }
-            return TerminalLink(url: url, spans: spans(of: covered.map { cells[$0] }))
+            let matchedSpans = layout.spans(forUTF16Start: match.range.location, end: end)
+            guard !matchedSpans.isEmpty else { return nil }
+            return TerminalLink(url: url, spans: matchedSpans)
         }
     }
 
@@ -254,7 +308,7 @@ enum TerminalLinks {
     // MARK: - Spans
 
     /// Collapses cells (in reading order) into one span per row.
-    private static func spans(of cells: [Cell]) -> [CellSpan] {
+    private static func spans(of cells: some Collection<Cell>) -> [CellSpan] {
         var spans: [CellSpan] = []
         for cell in cells {
             let end = cell.column + cell.width
@@ -282,99 +336,18 @@ extension TerminalLinks {
     /// The screen as rows of cells, so a caller can cut out one column range,
     /// such as a tmux pane.
     static func rows(inANSI text: String, columns: Int) -> [[ScreenCell]] {
-        guard columns > 0 else { return [] }
-        let (cells, _) = layOut(text, columns: columns)
+        rows(in: layout(inANSI: text, columns: columns))
+    }
+
+    static func rows(in layout: Layout) -> [[ScreenCell]] {
+        guard layout.columns > 0 else { return [] }
         var rows: [[ScreenCell]] = []
-        for cell in cells {
-            while rows.count <= cell.row { rows.append(Array(repeating: ScreenCell(), count: columns)) }
-            guard cell.column + cell.width <= columns else { continue }
+        for cell in layout.cells {
+            while rows.count <= cell.row { rows.append(Array(repeating: ScreenCell(), count: layout.columns)) }
+            guard cell.column + cell.width <= layout.columns else { continue }
             rows[cell.row][cell.column] = ScreenCell(text: String(cell.character), color: cell.color)
             if cell.width == 2 { rows[cell.row][cell.column + 1] = ScreenCell(text: "", color: cell.color) }
         }
         return rows
-    }
-}
-
-/// Something in the screen text that reads like a file path, before anyone has
-/// checked it names a real file.
-struct TerminalPathCandidate: Equatable {
-    /// As printed: may be relative or start with `~`.
-    let text: String
-    let line: Int?
-    let column: Int?
-    let spans: [CellSpan]
-}
-
-extension TerminalLinks {
-    /// Paths with at least one slash (`/etc/hosts`, `~/x`, `./a`, `src/a.swift`)
-    /// or a bare `name.ext`, each with an optional `:line[:column]` tail as
-    /// compilers, grep, and test runners print. Deliberately greedy: callers
-    /// confirm candidates against the file system, which is what keeps prose
-    /// like "and/or" or "e.g." from being hinted.
-    private static let pathPattern = try! NSRegularExpression( // swiftlint:disable:this force_try
-        pattern: "(?<![\\w:/~.\\-@])"
-            + "((?:(?:~|\\.{1,2}|[\\w@+-][\\w.@+-]*)?(?:/[\\w.@+%~=,#-]+)+/?"
-            + "|[\\w@+-][\\w.@+-]*\\.[A-Za-z0-9]{1,8}))"
-            + "(?::(\\d+)(?::(\\d+))?)?"
-    )
-
-    /// Path-like text on screen. Hyperlink labels are skipped (they're already
-    /// links), and the lookbehind keeps the tail of a URL from matching.
-    static func findPaths(inANSI text: String, columns: Int) -> [TerminalPathCandidate] {
-        guard columns > 0 else { return [] }
-        let (cells, _) = layOut(text, columns: columns)
-        var haystack = ""
-        var starts: [Int] = []
-        for cell in cells {
-            if cell.startsLine { haystack.append("\n") }
-            starts.append(haystack.utf16.count)
-            haystack.append(cell.hyperlink == nil ? cell.character : "\n")
-        }
-
-        let whole = NSRange(location: 0, length: haystack.utf16.count)
-        return pathPattern.matches(in: haystack, range: whole).compactMap { match in
-            guard let range = Range(match.range(at: 1), in: haystack) else { return nil }
-            var path = String(haystack[range])
-            // A sentence's full stop or comma rides along on the last segment.
-            while let last = path.last, ".,;".contains(last), match.range(at: 2).location == NSNotFound {
-                path.removeLast()
-            }
-            guard !path.isEmpty else { return nil }
-            func number(_ group: Int) -> Int? {
-                guard let range = Range(match.range(at: group), in: haystack) else { return nil }
-                return Int(haystack[range])
-            }
-            var end = match.range(at: 1).location + path.utf16.count
-            if match.range(at: 2).location != NSNotFound {
-                end = match.range.location + match.range.length
-            }
-            let covered = cells.indices.filter { starts[$0] >= match.range.location && starts[$0] < end }
-            guard !covered.isEmpty else { return nil }
-            return TerminalPathCandidate(
-                text: path, line: number(2), column: number(3),
-                spans: spans(of: covered.map { cells[$0] })
-            )
-        }
-    }
-}
-
-/// Turns printed path text into an absolute path that exists. Pure: the file
-/// system is a closure.
-enum TerminalPathResolver {
-    static func resolve(
-        _ text: String, cwd: String?, home: String, exists: (String) -> Bool
-    ) -> String? {
-        let expanded: String
-        if text == "~" || text.hasPrefix("~/") {
-            expanded = home + text.dropFirst()
-        } else if text.hasPrefix("/") {
-            expanded = text
-        } else if let cwd {
-            expanded = cwd + "/" + text
-        } else {
-            return nil
-        }
-        let path = (expanded as NSString).standardizingPath
-        return exists(path) ? path : nil
     }
 }

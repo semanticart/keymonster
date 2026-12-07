@@ -9,8 +9,15 @@ import AppKit
 final class HistoryViewModel: ObservableObject {
     /// The current search query. Editing it re-selects the first match.
     @Published var searchText: String = "" {
-        didSet { selectFirst() }
+        didSet {
+            refreshFiltered(items: history.items)
+            selectFirst()
+        }
     }
+
+    /// The history filtered by the current query, newest first. Cached so SwiftUI
+    /// body evaluations and navigation keystrokes don't re-filter on every read.
+    @Published private(set) var filteredItems: [ClipItem] = []
 
     /// The id of the keyboard-highlighted row, if any.
     @Published var selectedID: UUID?
@@ -33,15 +40,13 @@ final class HistoryViewModel: ObservableObject {
 
     init(history: ClipboardHistory) {
         self.history = history
-        // Keep the selection valid as items are added, removed, or cleared.
-        cancellable = history.objectWillChange.sink { [weak self] in
-            Task { @MainActor in self?.revalidateSelection() }
+        self.filteredItems = Self.filter(history.items, query: searchText)
+        // Keep filteredItems and selection valid as items are added, removed, or cleared.
+        cancellable = history.$items.dropFirst().sink { [weak self] newItems in
+            guard let self else { return }
+            self.refreshFiltered(items: newItems)
+            self.revalidateSelection()
         }
-    }
-
-    /// The history filtered by the current query, newest first.
-    var filteredItems: [ClipItem] {
-        Self.filter(history.items, query: searchText)
     }
 
     /// Pure filter used by the view model and exercised directly in tests.
@@ -78,7 +83,7 @@ final class HistoryViewModel: ObservableObject {
     func activateSelection() -> Bool {
         guard let id = selectedID,
               let item = filteredItems.first(where: { $0.id == id }) else { return false }
-        copyToPasteboard(item)
+        copyToPasteboard(item, history: history)
         return true
     }
 
@@ -99,6 +104,10 @@ final class HistoryViewModel: ObservableObject {
         guard let scrollView = detailScrollView else { return }
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    private func refreshFiltered(items: [ClipItem]) {
+        filteredItems = Self.filter(items, query: searchText)
     }
 
     private func selectFirst() {

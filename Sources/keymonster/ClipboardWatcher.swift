@@ -12,6 +12,10 @@ final class ClipboardWatcher {
     private var timer: Timer?
     private let onChange: (ClipContent, NSRunningApplication?, Data?, String?) -> Void
 
+    /// Size caps keep huge bitmaps or files from stalling the main thread or bloating SQLite.
+    static let maxImageBytes = 25 * 1024 * 1024
+    static let maxTextBytes = 5 * 1024 * 1024
+
     /// Pasteboard types that, by the nspasteboard.org convention, mark content
     /// we should not record (passwords, transient/auto-generated data).
     private static let skipTypes: Set<String> = [
@@ -64,18 +68,20 @@ final class ClipboardWatcher {
         // NSImage(pasteboard:)'s own preference order, falling back to TIFF for
         // sources that only publish that type.
         if let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) {
+            guard data.count <= Self.maxImageBytes else { return }
             onChange(.image(data), sourceApp, nil, nil)
             return
         }
 
         // Plain text, preserving any rich format (RTF or HTML) alongside it.
         if let str = pasteboard.string(forType: .string) {
+            guard str.utf8.count <= Self.maxTextBytes else { return }
             var richData: Data?
             var richType: String?
-            if let data = pasteboard.data(forType: .rtf) {
+            if let data = pasteboard.data(forType: .rtf), data.count <= Self.maxTextBytes {
                 richData = data
                 richType = NSPasteboard.PasteboardType.rtf.rawValue
-            } else if let data = pasteboard.data(forType: .html) {
+            } else if let data = pasteboard.data(forType: .html), data.count <= Self.maxTextBytes {
                 richData = data
                 richType = NSPasteboard.PasteboardType.html.rawValue
             }

@@ -1,5 +1,49 @@
+import CryptoKit
 import Foundation
 import GRDB
+
+/// Deterministic content hash for O(1) duplicate detection without keeping full
+/// image or multi-megabyte blobs resident in memory.
+enum ClipContentHash {
+    static func hash(for content: ClipContent) -> String {
+        switch content {
+        case .text(let text):
+            return sha256(prefix: "t:", data: Data(text.utf8))
+        case .image(let data):
+            return sha256(prefix: "i:", data: data)
+        case .storedImage:
+            return sha256(prefix: "s:", data: Data(UUID().uuidString.utf8))
+        case .fileURLs(let urls):
+            let joined = urls.map(\.absoluteString).sorted().joined(separator: "\0")
+            return sha256(prefix: "f:", data: Data(joined.utf8))
+        }
+    }
+
+    static func hash(for record: ClipRecord) -> String? {
+        switch record.contentType {
+        case "text":
+            return record.textContent.map { sha256(prefix: "t:", data: Data($0.utf8)) }
+        case "image":
+            return record.imageData.map { sha256(prefix: "i:", data: $0) }
+        case "fileURLs":
+            guard let jsonStr = record.fileURLsJSON,
+                  let data = jsonStr.data(using: .utf8),
+                  let strings = try? JSONDecoder().decode([String].self, from: data) else { return nil }
+            let joined = strings.sorted().joined(separator: "\0")
+            return sha256(prefix: "f:", data: Data(joined.utf8))
+        default:
+            return nil
+        }
+    }
+
+    private static func sha256(prefix: String, data: Data) -> String {
+        var hasher = SHA256()
+        hasher.update(data: Data(prefix.utf8))
+        hasher.update(data: data)
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
 
 /// One persisted clipboard row. Mirrors the columns of the `clipItem` table;
 /// `ClipItem` is the in-memory/UI form and converts to and from this.
@@ -14,6 +58,7 @@ struct ClipRecord: Codable, Equatable, Sendable, FetchableRecord, PersistableRec
     var sourceAppBundleID: String?
     var richTextData: Data?
     var richTextType: String?
+    var contentHash: String?
 
     static let databaseTableName = "clipItem"
 
@@ -27,7 +72,8 @@ struct ClipRecord: Codable, Equatable, Sendable, FetchableRecord, PersistableRec
         sourceAppName: String? = nil,
         sourceAppBundleID: String? = nil,
         richTextData: Data? = nil,
-        richTextType: String? = nil
+        richTextType: String? = nil,
+        contentHash: String? = nil
     ) {
         self.id = id
         self.date = date
@@ -39,6 +85,7 @@ struct ClipRecord: Codable, Equatable, Sendable, FetchableRecord, PersistableRec
         self.sourceAppBundleID = sourceAppBundleID
         self.richTextData = richTextData
         self.richTextType = richTextType
+        self.contentHash = contentHash
     }
 }
 
@@ -46,9 +93,24 @@ struct ClipRecord: Codable, Equatable, Sendable, FetchableRecord, PersistableRec
 /// can be tested against an in-memory store (see `SQLiteClipStore.inMemory()`).
 protocol ClipStore: Sendable {
     func load() throws -> [ClipRecord]
+    func loadMetadata() throws -> [ClipRecord]
+    func loadImageData(id: UUID) throws -> Data?
+    func loadRichTextData(id: UUID) throws -> Data?
     func insert(_ record: ClipRecord) throws
     func delete(id: UUID) throws
     func deleteAll() throws
+    func insertBackground(_ record: ClipRecord)
+    func deleteBackground(id: UUID)
+    func deleteAllBackground()
+}
+
+extension ClipStore {
+    func loadMetadata() throws -> [ClipRecord] { try load() }
+    func loadImageData(id: UUID) throws -> Data? { nil }
+    func loadRichTextData(id: UUID) throws -> Data? { nil }
+    func insertBackground(_ record: ClipRecord) { try? insert(record) }
+    func deleteBackground(id: UUID) { try? delete(id: id) }
+    func deleteAllBackground() { try? deleteAll() }
 }
 
 /// SQLite-backed `ClipStore` using GRDB. Unlike SwiftData this works the same
@@ -56,6 +118,7 @@ protocol ClipStore: Sendable {
 /// no bundle-identifier requirement and is usable directly from tests.
 final class SQLiteClipStore: ClipStore {
     private let dbQueue: DatabaseQueue
+    private let writeQueue = DispatchQueue(label: "keymonster.clipstore.write", qos: .utility)
 
     init(_ dbQueue: DatabaseQueue) throws {
         self.dbQueue = dbQueue
@@ -63,7 +126,11 @@ final class SQLiteClipStore: ClipStore {
     }
 
     convenience init(url: URL) throws {
-        try self.init(DatabaseQueue(path: url.path))
+        var config = Configuration()
+        config.prepareDatabase { database in
+            try database.execute(sql: "PRAGMA journal_mode = WAL")
+        }
+        try self.init(DatabaseQueue(path: url.path, configuration: config))
     }
 
     /// An ephemeral, in-memory store for tests.
@@ -102,24 +169,93 @@ final class SQLiteClipStore: ClipStore {
                 table.add(column: "richTextType", .text)
             }
         }
+        migrator.registerMigration("addContentHash") { database in
+            try database.alter(table: ClipRecord.databaseTableName) { table in
+                table.add(column: "contentHash", .text)
+            }
+            try database.create(
+                index: "clipItem_on_contentHash",
+                on: ClipRecord.databaseTableName,
+                columns: ["contentHash"]
+            )
+            let existing = try ClipRecord.fetchAll(database)
+            for var record in existing where record.contentHash == nil {
+                record.contentHash = ClipContentHash.hash(for: record)
+                try record.update(database)
+            }
+        }
         try migrator.migrate(dbQueue)
     }
 
+    func flushWrites() {
+        writeQueue.sync {}
+    }
+
     func load() throws -> [ClipRecord] {
-        try dbQueue.read { database in
+        flushWrites()
+        return try dbQueue.read { database in
             try ClipRecord.order(Column("date").desc).fetchAll(database)
         }
     }
 
+    func loadMetadata() throws -> [ClipRecord] {
+        flushWrites()
+        return try dbQueue.read { database in
+            let sql = """
+                SELECT id, date, contentType, textContent, NULL AS imageData,
+                       fileURLsJSON, sourceAppName, sourceAppBundleID,
+                       NULL AS richTextData, richTextType, contentHash
+                FROM clipItem
+                ORDER BY date DESC
+                """
+            return try ClipRecord.fetchAll(database, sql: sql)
+        }
+    }
+
+    func loadImageData(id: UUID) throws -> Data? {
+        flushWrites()
+        return try dbQueue.read { database in
+            try Data.fetchOne(database, sql: "SELECT imageData FROM clipItem WHERE id = ?", arguments: [id])
+        }
+    }
+
+    func loadRichTextData(id: UUID) throws -> Data? {
+        flushWrites()
+        return try dbQueue.read { database in
+            try Data.fetchOne(database, sql: "SELECT richTextData FROM clipItem WHERE id = ?", arguments: [id])
+        }
+    }
+
     func insert(_ record: ClipRecord) throws {
+        flushWrites()
         try dbQueue.write { database in try record.insert(database) }
     }
 
     func delete(id: UUID) throws {
+        flushWrites()
         _ = try dbQueue.write { database in try ClipRecord.deleteOne(database, key: ["id": id]) }
     }
 
     func deleteAll() throws {
+        flushWrites()
         _ = try dbQueue.write { database in try ClipRecord.deleteAll(database) }
+    }
+
+    func insertBackground(_ record: ClipRecord) {
+        writeQueue.async { [dbQueue] in
+            try? dbQueue.write { database in try record.insert(database) }
+        }
+    }
+
+    func deleteBackground(id: UUID) {
+        writeQueue.async { [dbQueue] in
+            _ = try? dbQueue.write { database in try ClipRecord.deleteOne(database, key: ["id": id]) }
+        }
+    }
+
+    func deleteAllBackground() {
+        writeQueue.async { [dbQueue] in
+            _ = try? dbQueue.write { database in try ClipRecord.deleteAll(database) }
+        }
     }
 }

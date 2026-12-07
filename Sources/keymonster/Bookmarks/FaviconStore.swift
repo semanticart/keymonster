@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 /// Fetches and disk-caches favicons for bookmarked sites, keyed by host.
 /// Tries each host's own `/favicon.ico` first; if that's missing or invalid,
@@ -7,21 +8,22 @@ import AppKit
 /// Webflow, Squarespace, and similar, which only declare an icon that way,
 /// often on a different host/CDN. No third-party favicon-resolution service
 /// either way, so coverage is still best-effort: a site with neither has no
-/// cached favicon, and its row falls back to a generic glyph. Cached
-/// indefinitely; favicons rarely change and there's no user-facing way to
-/// force a refresh.
+/// cached favicon, and its row falls back to a generic glyph. Disk cache is
+/// kept indefinitely; negative results are cached for `negativeCacheTTL`.
 @MainActor
 final class FaviconStore: ObservableObject {
     static let shared = FaviconStore()
 
-    /// Decoded favicons, keyed by lowercased host. A missing entry means
-    /// either never requested, still loading, or the fetch failed/found
-    /// nothing — those three aren't distinguished, since a row shows the same
-    /// fallback glyph either way.
+    /// Decoded favicons, keyed by lowercased host.
     @Published private(set) var images: [String: NSImage] = [:]
 
     private var inFlight: Set<String> = []
+    private var cacheOrder: [String] = []
+    private var failedAt: [String: Date] = [:]
     private let cacheDirectory: URL
+    private let maxCachedImages: Int
+    private let negativeCacheTTL: TimeInterval
+    private let now: @MainActor () -> Date
     /// The network edge, injectable for tests. Returns nil on any failure
     /// (offline, 404, non-2xx) rather than throwing — a missing favicon isn't
     /// an error worth reporting anywhere.
@@ -29,10 +31,16 @@ final class FaviconStore: ObservableObject {
 
     init(
         cacheDirectory: URL = FaviconStore.defaultCacheDirectory(),
-        fetchData: @escaping @MainActor (URL) async -> Data? = FaviconStore.defaultFetch
+        maxCachedImages: Int = 256,
+        negativeCacheTTL: TimeInterval = 600,
+        fetchData: @escaping @MainActor (URL) async -> Data? = FaviconStore.defaultFetch,
+        now: @escaping @MainActor () -> Date = Date.init
     ) {
         self.cacheDirectory = cacheDirectory
+        self.maxCachedImages = max(1, maxCachedImages)
+        self.negativeCacheTTL = negativeCacheTTL
         self.fetchData = fetchData
+        self.now = now
     }
 
     static func defaultCacheDirectory() -> URL {
@@ -58,20 +66,40 @@ final class FaviconStore: ObservableObject {
     /// Loads the favicon for `urlString`'s host — from memory, then disk,
     /// then a network fetch — publishing it via `images` once available. Safe
     /// to call repeatedly (e.g. once per row appearance): a host that's
-    /// already cached or already being fetched is a no-op.
+    /// already cached, recently failed, or already being fetched is a no-op.
     func request(for urlString: String) async {
         guard let host = Self.host(of: urlString) else { return }
         guard images[host] == nil, !inFlight.contains(host) else { return }
+        if let failed = failedAt[host], now().timeIntervalSince(failed) < negativeCacheTTL {
+            return
+        }
         inFlight.insert(host)
         defer { inFlight.remove(host) }
 
-        if let cached = loadFromDisk(host: host) {
-            images[host] = cached
+        let file = cacheFile(for: host)
+        if let cached = await Self.loadImageFromDisk(at: file) {
+            store(cached, for: host)
             return
         }
-        guard let fetched = await fetchIcon(host: host) else { return }
-        saveToDisk(host: host, data: fetched.data)
-        images[host] = fetched.image
+        guard let fetched = await fetchIcon(host: host) else {
+            failedAt[host] = now()
+            return
+        }
+        store(fetched.image, for: host)
+        await Task.detached(priority: .utility) {
+            Self.saveToDisk(data: fetched.data, at: file)
+        }.value
+    }
+
+    private func store(_ image: NSImage, for host: String) {
+        failedAt.removeValue(forKey: host)
+        images[host] = image
+        cacheOrder.removeAll { $0 == host }
+        cacheOrder.append(host)
+        while cacheOrder.count > maxCachedImages {
+            let evicted = cacheOrder.removeFirst()
+            images.removeValue(forKey: evicted)
+        }
     }
 
     /// `/favicon.ico` first; if that's missing or isn't a decodable image,
@@ -82,12 +110,18 @@ final class FaviconStore: ObservableObject {
         // relative parts separate rather than resolving eagerly, so it won't
         // == an absolute URL literal even when .absoluteString matches.
         if let direct = URL(string: "favicon.ico", relativeTo: root)?.absoluteURL,
-           let data = await fetchData(direct), let image = NSImage(data: data) {
+           let data = await fetchData(direct),
+           let image = await Self.decodeDownsampled(data) {
             return (image, data)
         }
-        guard let html = await fetchData(root), let text = String(data: html, encoding: .utf8),
-              let iconURL = FaviconLinkParser.iconURL(in: text, pageURL: root),
-              let data = await fetchData(iconURL), let image = NSImage(data: data) else {
+        guard let html = await fetchData(root) else { return nil }
+        let iconURL: URL? = await Task.detached(priority: .utility) {
+            guard let text = String(data: html, encoding: .utf8) else { return nil }
+            return FaviconLinkParser.iconURL(in: text, pageURL: root)
+        }.value
+        guard let iconURL,
+              let data = await fetchData(iconURL),
+              let image = await Self.decodeDownsampled(data) else {
             return nil
         }
         return (image, data)
@@ -97,13 +131,41 @@ final class FaviconStore: ObservableObject {
         cacheDirectory.appendingPathComponent(host).appendingPathExtension("ico")
     }
 
-    private func loadFromDisk(host: String) -> NSImage? {
-        guard let data = try? Data(contentsOf: cacheFile(for: host)) else { return nil }
+    private static func loadImageFromDisk(at file: URL) async -> NSImage? {
+        let data: Data? = await Task.detached(priority: .utility) {
+            try? Data(contentsOf: file)
+        }.value
+        guard let data else { return nil }
+        return await decodeDownsampled(data)
+    }
+
+    private static func decodeDownsampled(_ data: Data) async -> NSImage? {
+        let cgImage: CGImage? = await Task.detached(priority: .utility) {
+            downsampleCGImage(data: data, maxPixelSize: 32)
+        }.value
+        if let cgImage {
+            return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        }
         return NSImage(data: data)
     }
 
-    private func saveToDisk(host: String, data: Data) {
-        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-        try? data.write(to: cacheFile(for: host))
+    nonisolated private static func downsampleCGImage(data: Data, maxPixelSize: Int) -> CGImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+    }
+
+    nonisolated private static func saveToDisk(data: Data, at file: URL) {
+        try? FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try? data.write(to: file)
     }
 }

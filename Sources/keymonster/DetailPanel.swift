@@ -15,7 +15,7 @@ struct DetailScrollHost: View {
 
     var body: some View {
         ScrollView {
-            DetailContent(item: item)
+            DetailContent(item: item, history: viewModel.history)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .background(ScrollViewProbe(viewModel: viewModel))
         }
@@ -51,20 +51,43 @@ private struct ScrollViewProbe: NSViewRepresentable {
 
 // MARK: - Detail Content
 
+@MainActor
+private enum DecodedClipImageCache {
+    private static var images: [UUID: NSImage] = [:]
+    private static var order: [UUID] = []
+    private static let limit = 8
+
+    static func image(for item: ClipItem, history: ClipboardHistory) -> NSImage? {
+        if let cached = images[item.id] { return cached }
+        guard let data = history.imageData(for: item),
+              let decoded = NSImage(data: data) else { return nil }
+        images[item.id] = decoded
+        order.removeAll { $0 == item.id }
+        order.append(item.id)
+        while order.count > limit {
+            let evicted = order.removeFirst()
+            images.removeValue(forKey: evicted)
+        }
+        return decoded
+    }
+}
+
 private struct DetailContent: View {
     let item: ClipItem
+    let history: ClipboardHistory
+    private static let maxPreviewCharacters = 100_000
 
     var body: some View {
         Group {
             switch item.content {
             case .text(let text):
-                Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                Text(previewText(text))
                     .font(.system(size: 13 * uiScale, design: .monospaced))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            case .image(let data):
-                if let img = NSImage(data: data) {
+            case .image, .storedImage:
+                if let img = DecodedClipImageCache.image(for: item, history: history) {
                     Image(nsImage: img)
                         .resizable()
                         .scaledToFit()
@@ -88,5 +111,12 @@ private struct DetailContent: View {
         // Top-align so short content hugs the top instead of centering.
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .padding(14 * uiScale)
+    }
+
+    private func previewText(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > Self.maxPreviewCharacters else { return trimmed }
+        return String(trimmed.prefix(Self.maxPreviewCharacters))
+            + "\n\n… truncated for preview (\(trimmed.count) characters)"
     }
 }

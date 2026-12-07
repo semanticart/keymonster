@@ -149,16 +149,16 @@ enum BookmarkFilter {
     /// first, then best url-only match; the full list in file order when the
     /// query is empty. Ties keep their original order (stable).
     static func filter(_ bookmarks: [Bookmark], query: String) -> [Bookmark] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return bookmarks }
+        let prepared = FuzzyMatch.PreparedQuery(query)
+        guard !prepared.isEmpty else { return bookmarks }
 
         struct Scored { let bookmark: Bookmark; let matchedTitle: Bool; let score: Int; let index: Int }
         return bookmarks.enumerated()
             .compactMap { index, bookmark -> Scored? in
-                if let score = FuzzyMatch.scoreWords(bookmark.title, query: trimmed) {
+                if let score = FuzzyMatch.scoreWords(bookmark.title, query: prepared) {
                     return Scored(bookmark: bookmark, matchedTitle: true, score: score, index: index)
                 }
-                if let score = FuzzyMatch.scoreWords(bookmark.url, query: trimmed) {
+                if let score = FuzzyMatch.scoreWords(bookmark.url, query: prepared) {
                     return Scored(bookmark: bookmark, matchedTitle: false, score: score, index: index)
                 }
                 return nil

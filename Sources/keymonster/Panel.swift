@@ -69,7 +69,7 @@ final class PanelController {
 
     private func activate(_ item: ClipItem) {
         let target = previousApp
-        copyToPasteboard(item)
+        copyToPasteboard(item, history: viewModel.history)
         dismiss()
         pasteIfEnabled(into: target)
     }

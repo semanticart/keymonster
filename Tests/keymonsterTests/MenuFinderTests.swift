@@ -118,4 +118,19 @@ final class MenuFinderViewModelTests: XCTestCase {
         XCTAssertNil(model.selectedID)
         XCTAssertNil(model.activateSelection())
     }
+
+    func testPreparedQueryMatchesScoreWordsAcrossCases() {
+        let queries = ["", "save", "sav as", "as fil", "missing word"]
+        let candidates = ["File Save As", "Export as PDF", "New Tab"]
+        for query in queries {
+            let prepared = FuzzyMatch.PreparedQuery(query)
+            for candidate in candidates {
+                XCTAssertEqual(
+                    FuzzyMatch.scoreWords(candidate, query: prepared),
+                    FuzzyMatch.scoreWords(candidate, query: query),
+                    "mismatch for query '\(query)' and candidate '\(candidate)'"
+                )
+            }
+        }
+    }
 }

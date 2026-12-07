@@ -28,11 +28,38 @@ enum BookmarksStore {
         try header.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    /// Reads and parses the bookmarks file. A missing file or one that can't be
-    /// read as UTF-8 text yields an empty list, with no side effect — this
-    /// never creates the file.
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var cache: [URL: (signature: String, bookmarks: [Bookmark])] = [:]
+
+    static func clearCache() {
+        cacheLock.lock()
+        cache.removeAll()
+        cacheLock.unlock()
+    }
+
+    /// Reads and parses the bookmarks file, caching by `(mtime, size)` so
+    /// opening Palette when nothing changed skips reading and parsing CSV.
     static func load(from url: URL = defaultURL()) -> [Bookmark] {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        return BookmarkCSV.parse(text)
+        let key = url.standardizedFileURL
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: key.path),
+              let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate,
+              let size = (attrs[.size] as? NSNumber)?.int64Value else {
+            cacheLock.lock()
+            cache.removeValue(forKey: key)
+            cacheLock.unlock()
+            return []
+        }
+        let signature = "\(mtime):\(size)"
+        cacheLock.lock()
+        let hit = cache[key]
+        cacheLock.unlock()
+        if let hit, hit.signature == signature { return hit.bookmarks }
+
+        guard let text = try? String(contentsOf: key, encoding: .utf8) else { return [] }
+        let parsed = BookmarkCSV.parse(text)
+        cacheLock.lock()
+        cache[key] = (signature, parsed)
+        cacheLock.unlock()
+        return parsed
     }
 }

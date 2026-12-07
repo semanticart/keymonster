@@ -7,7 +7,15 @@ struct MenuContent: View {
     @ObservedObject var history: ClipboardHistory
     @ObservedObject var model: HistoryViewModel
 
-    var onActivate: (ClipItem) -> Void = { copyToPasteboard($0) }
+    var onActivate: ((ClipItem) -> Void)?
+
+    private func activate(_ item: ClipItem) {
+        if let onActivate {
+            onActivate(item)
+        } else {
+            copyToPasteboard(item, history: history)
+        }
+    }
 
     var body: some View {
         FinderPanelContainer(
@@ -80,7 +88,7 @@ struct MenuContent: View {
                             item: item,
                             isSelected: item.id == model.selectedID
                         ) {
-                            onActivate(item)
+                            activate(item)
                         }
                         .id(item.id)
                     }
@@ -174,10 +182,8 @@ private struct CompactHistoryRow: View {
     private var descriptor: String {
         switch item.content {
         case .text(let text):
-            let firstLine = text.components(separatedBy: .newlines)
-                .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? text
-            return firstLine.trimmingCharacters(in: .whitespaces)
-        case .image:
+            return ClipTextPreview.firstLine(of: text)
+        case .image, .storedImage:
             return "Image"
         case .fileURLs(let urls):
             return urls.count == 1
@@ -189,10 +195,10 @@ private struct CompactHistoryRow: View {
     private var fallbackIcon: String {
         switch item.content {
         case .text(let text):
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") { return "link" }
+            let leading = text.drop(while: \.isWhitespace).prefix(8).lowercased()
+            if leading.hasPrefix("http://") || leading.hasPrefix("https://") { return "link" }
             return "text.alignleft"
-        case .image:
+        case .image, .storedImage:
             return "photo"
         case .fileURLs(let urls):
             return urls.count == 1 ? "doc" : "doc.on.doc"

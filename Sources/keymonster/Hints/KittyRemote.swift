@@ -107,19 +107,30 @@ enum KittyRemote {
     static func runner(
         for app: NSRunningApplication, timeout: TimeInterval = 1, logMissingSocket: Bool = true
     ) -> Runner? {
-        guard let socket = KittySocket.discover(pid: app.processIdentifier) else {
+        runner(pid: app.processIdentifier, bundleURL: app.bundleURL,
+               timeout: timeout, logMissingSocket: logMissingSocket)
+    }
+
+    static func runner(
+        pid: pid_t, bundleURL: URL?, timeout: TimeInterval = 1, logMissingSocket: Bool = true
+    ) -> Runner? {
+        guard let socket = KittySocket.discover(pid: pid) else {
             if logMissingSocket {
                 log.info("kitty isn't listening on a socket; add `listen_on unix:/tmp/kitty` to kitty.conf")
             }
             return nil
         }
-        guard let kitten = app.bundleURL?.appendingPathComponent("Contents/MacOS/kitten"),
+        guard let kitten = bundleURL?.appendingPathComponent("Contents/MacOS/kitten"),
               FileManager.default.isExecutableFile(atPath: kitten.path) else {
             log.error("no kitten binary in the kitty bundle")
             return nil
         }
-        return { subcommand in
-            execute(kitten, ["@", "--to", "unix:\(socket)"] + subcommand, timeout: timeout)
+        return runner(kitten: kitten, socketPath: socket, timeout: timeout)
+    }
+
+    static func runner(kitten: URL, socketPath: String, timeout: TimeInterval = 1) -> Runner {
+        { subcommand in
+            execute(kitten, ["@", "--to", "unix:\(socketPath)"] + subcommand, timeout: timeout)
         }
     }
 
@@ -174,59 +185,109 @@ enum KittyLinkScanner {
     }
 
     /// `findFiles` adds the file paths on screen (only worth doing when a
-    /// script is set to receive them).
+    /// script is set to receive them). Synchronous wrapper for callers already off
+    /// the main path; `scanAsync` keeps subprocesses off the main thread.
     static func scan(_ app: NSRunningApplication, findFiles: Bool = false) -> Outcome {
         guard app.bundleIdentifier == KittyRemote.bundleID else { return Outcome() }
-        guard let run = KittyRemote.runner(for: app),
-              let screen = KittyRemote.screen(run: run),
-              let frame = textAreaFrame(of: app) else {
+        let frame = textAreaFrame(of: app)
+        return scanBackground(
+            pid: app.processIdentifier, bundleURL: app.bundleURL,
+            executableURL: app.executableURL, frame: frame, findFiles: findFiles
+        )
+    }
+
+    static func scanAsync(_ app: NSRunningApplication, findFiles: Bool = false) async -> Outcome {
+        guard app.bundleIdentifier == KittyRemote.bundleID else { return Outcome() }
+        let pid = app.processIdentifier
+        let bundleURL = app.bundleURL
+        let executableURL = app.executableURL
+        let frame = textAreaFrame(of: app)
+        return await Task.detached(priority: .userInitiated) {
+            scanBackground(
+                pid: pid, bundleURL: bundleURL, executableURL: executableURL,
+                frame: frame, findFiles: findFiles
+            )
+        }.value
+    }
+
+    nonisolated private static func scanBackground(
+        pid: pid_t,
+        bundleURL: URL?,
+        executableURL: URL?,
+        frame: CGRect?,
+        findFiles: Bool
+    ) -> Outcome {
+        guard let frame,
+              let run = KittyRemote.runner(pid: pid, bundleURL: bundleURL),
+              let screen = KittyRemote.screen(run: run) else {
             // Couldn't read the window: work out whether that's a setup problem.
-            return Outcome(issue: KittyHealth.live().firstIssue)
+            return Outcome(issue: KittyHealth.live(pid: pid, bundleURL: bundleURL).firstIssue)
         }
-        let links = TerminalLinks.find(inANSI: screen.ansiText, columns: screen.columns)
-        let padding = KittyPadding.of(app, frame: frame, foregroundPIDs: screen.foregroundPIDs)
+        let layout = TerminalLinks.layout(inANSI: screen.ansiText, columns: screen.columns)
+        let links = TerminalLinks.find(in: layout)
+        let padding = KittyPadding.of(
+            pid: pid, executableURL: executableURL, frame: frame, foregroundPIDs: screen.foregroundPIDs
+        )
         let grid = TerminalGrid(frame: padding.inset(frame), columns: screen.columns, lines: screen.lines)
         var targets = grid.targets(for: links)
-        if findFiles { targets += grid.targets(for: files(in: screen)) }
-        targets += grid.targets(for: bangs(in: screen))
+        if findFiles { targets += grid.targets(for: files(in: screen, layout: layout)) }
+        targets += grid.targets(for: bangs(in: screen, layout: layout))
         log.debug("kitty: \(targets.count) targets on a \(screen.columns)x\(screen.lines) grid")
         return Outcome(targets: targets)
     }
 
     /// The `! command` suggestions on `screen`, looked for pane by pane when
     /// it shows tmux, so neighbors and borders don't run into each other.
-    private static func bangs(in screen: KittyRemote.Screen) -> [BangSuggestion] {
+    nonisolated private static func bangs(
+        in screen: KittyRemote.Screen, layout: TerminalLinks.Layout
+    ) -> [BangSuggestion] {
         let panes = screen.foregroundPIDs.isEmpty ? nil : TmuxPanes.runner().flatMap {
             TmuxPanes.panes(foregroundPIDs: screen.foregroundPIDs, run: $0)
         }
         let regions = panes.map(BangSuggestions.regions(of:))
             ?? [BangSuggestions.Region(columns: 0..<screen.columns, rows: 0..<screen.lines)]
-        return BangSuggestions.find(inANSI: screen.ansiText, columns: screen.columns, regions: regions)
+        return BangSuggestions.find(in: layout, regions: regions)
     }
 
     /// Types a picked suggestion into its session's input box without
     /// submitting it: through tmux to the pane it came from, else through kitty.
     static func type(_ bang: BangTarget, in app: NSRunningApplication) {
-        let typed: Bool?
-        if let pane = bang.paneID {
-            typed = TmuxPanes.runner().map { BangSuggestions.type(bang.command, intoPane: pane, run: $0) }
-        } else {
-            typed = KittyRemote.runner(for: app).map { BangSuggestions.type(bang.command, kitty: $0) }
-        }
-        if typed != true {
-            log.error("couldn't type the ! suggestion")
-            NSSound.beep()
+        let pid = app.processIdentifier
+        let bundleURL = app.bundleURL
+        Task.detached(priority: .userInitiated) {
+            let typed: Bool?
+            if let pane = bang.paneID {
+                typed = TmuxPanes.runner().map { BangSuggestions.type(bang.command, intoPane: pane, run: $0) }
+            } else {
+                typed = KittyRemote.runner(pid: pid, bundleURL: bundleURL).map {
+                    BangSuggestions.type(bang.command, kitty: $0)
+                }
+            }
+            if typed != true {
+                await MainActor.run {
+                    log.error("couldn't type the ! suggestion")
+                    NSSound.beep()
+                }
+            }
         }
     }
 
     /// Path-like text on `screen` that names a file that exists, one entry per
     /// occurrence.
-    private static func files(in screen: KittyRemote.Screen) -> [(file: FileTarget, spans: [CellSpan])] {
+    nonisolated private static func files(
+        in screen: KittyRemote.Screen, layout: TerminalLinks.Layout
+    ) -> [(file: FileTarget, spans: [CellSpan])] {
         let home = NSHomeDirectory()
-        return TerminalLinks.findPaths(inANSI: screen.ansiText, columns: screen.columns).compactMap { candidate in
+        var existsCache: [String: Bool] = [:]
+        return TerminalLinks.findPaths(in: layout).compactMap { candidate in
             guard let path = TerminalPathResolver.resolve(
                 candidate.text, cwd: screen.cwd, home: home,
-                exists: { FileManager.default.fileExists(atPath: $0) }
+                exists: { resolved in
+                    if let cached = existsCache[resolved] { return cached }
+                    let fileExists = FileManager.default.fileExists(atPath: resolved)
+                    existsCache[resolved] = fileExists
+                    return fileExists
+                }
             ) else { return nil }
             return (FileTarget(path: path, line: candidate.line, column: candidate.column), candidate.spans)
         }
@@ -244,8 +305,15 @@ enum KittyLinkScanner {
     /// Opens `url` through kitty, falling back to the system's default handler
     /// when kitty's remote control isn't there to ask.
     static func open(_ url: String, in app: NSRunningApplication) {
-        if let run = KittyRemote.runner(for: app), KittyRemote.openLink(url, run: run) { return }
-        if let target = URL(string: url) { NSWorkspace.shared.open(target) }
+        let pid = app.processIdentifier
+        let bundleURL = app.bundleURL
+        Task.detached(priority: .userInitiated) {
+            if let run = KittyRemote.runner(pid: pid, bundleURL: bundleURL),
+               KittyRemote.openLink(url, run: run) { return }
+            await MainActor.run {
+                if let target = URL(string: url) { NSWorkspace.shared.open(target) }
+            }
+        }
     }
 
     /// Kitty exposes its window content as a single `AXTextArea` the size of the

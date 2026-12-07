@@ -3,7 +3,16 @@ import Foundation
 enum ClipContent {
     case text(String)
     case image(Data)
+    /// Image stored in SQLite whose bytes are loaded lazily when previewed or copied.
+    case storedImage
     case fileURLs([URL])
+
+    var isImage: Bool {
+        switch self {
+        case .image, .storedImage: return true
+        case .text, .fileURLs: return false
+        }
+    }
 }
 
 extension ClipContent: Equatable {
@@ -15,6 +24,8 @@ extension ClipContent: Equatable {
         // this replaced, which re-encoded both images on every dedup check.
         case (.image(let left), .image(let right)):
             return left == right
+        case (.storedImage, .storedImage):
+            return true
         case (.fileURLs(let left), .fileURLs(let right)):
             return Set(left) == Set(right)
         default:
@@ -31,6 +42,7 @@ struct ClipItem: Identifiable {
     let sourceAppBundleID: String?
     let richTextData: Data?
     let richTextType: String?
+    let contentHash: String
 
     init(
         id: UUID = UUID(),
@@ -39,7 +51,8 @@ struct ClipItem: Identifiable {
         sourceAppName: String?,
         sourceAppBundleID: String?,
         richTextData: Data? = nil,
-        richTextType: String? = nil
+        richTextType: String? = nil,
+        contentHash: String? = nil
     ) {
         self.id = id
         self.content = content
@@ -48,6 +61,20 @@ struct ClipItem: Identifiable {
         self.sourceAppBundleID = sourceAppBundleID
         self.richTextData = richTextData
         self.richTextType = richTextType
+        self.contentHash = contentHash ?? ClipContentHash.hash(for: content)
+    }
+
+    func demotedToStoredImage() -> ClipItem {
+        ClipItem(
+            id: id,
+            content: .storedImage,
+            date: date,
+            sourceAppName: sourceAppName,
+            sourceAppBundleID: sourceAppBundleID,
+            richTextData: richTextData,
+            richTextType: richTextType,
+            contentHash: contentHash
+        )
     }
 }
 
@@ -66,7 +93,7 @@ extension ClipItem {
         switch content {
         case .text(let text):
             return text.lowercased().contains(query)
-        case .image:
+        case .image, .storedImage:
             return false
         case .fileURLs(let urls):
             return urls.contains { $0.lastPathComponent.lowercased().contains(query) }
@@ -81,19 +108,28 @@ extension ClipItem {
             return ClipRecord(
                 id: id, date: date, contentType: "text", textContent: text,
                 sourceAppName: sourceAppName, sourceAppBundleID: sourceAppBundleID,
-                richTextData: richTextData, richTextType: richTextType
+                richTextData: richTextData, richTextType: richTextType,
+                contentHash: contentHash
             )
         case .image(let data):
             return ClipRecord(
                 id: id, date: date, contentType: "image", imageData: data,
-                sourceAppName: sourceAppName, sourceAppBundleID: sourceAppBundleID
+                sourceAppName: sourceAppName, sourceAppBundleID: sourceAppBundleID,
+                contentHash: contentHash
+            )
+        case .storedImage:
+            return ClipRecord(
+                id: id, date: date, contentType: "image", imageData: nil,
+                sourceAppName: sourceAppName, sourceAppBundleID: sourceAppBundleID,
+                contentHash: contentHash
             )
         case .fileURLs(let urls):
             let data = try? JSONEncoder().encode(urls.map(\.absoluteString))
             let json = data.flatMap { String(data: $0, encoding: .utf8) }
             return ClipRecord(
                 id: id, date: date, contentType: "fileURLs", fileURLsJSON: json,
-                sourceAppName: sourceAppName, sourceAppBundleID: sourceAppBundleID
+                sourceAppName: sourceAppName, sourceAppBundleID: sourceAppBundleID,
+                contentHash: contentHash
             )
         }
     }
@@ -106,14 +142,16 @@ extension ClipItem {
                 id: record.id, content: .text(text), date: record.date,
                 sourceAppName: record.sourceAppName,
                 sourceAppBundleID: record.sourceAppBundleID,
-                richTextData: record.richTextData, richTextType: record.richTextType
+                richTextData: record.richTextData, richTextType: record.richTextType,
+                contentHash: record.contentHash
             )
         case "image":
-            guard let data = record.imageData else { return nil }
+            let content: ClipContent = record.imageData.map { .image($0) } ?? .storedImage
             self.init(
-                id: record.id, content: .image(data), date: record.date,
+                id: record.id, content: content, date: record.date,
                 sourceAppName: record.sourceAppName,
-                sourceAppBundleID: record.sourceAppBundleID
+                sourceAppBundleID: record.sourceAppBundleID,
+                contentHash: record.contentHash ?? record.id.uuidString
             )
         case "fileURLs":
             guard let jsonStr = record.fileURLsJSON,
@@ -125,7 +163,8 @@ extension ClipItem {
                 content: .fileURLs(strings.compactMap(URL.init(string:))),
                 date: record.date,
                 sourceAppName: record.sourceAppName,
-                sourceAppBundleID: record.sourceAppBundleID
+                sourceAppBundleID: record.sourceAppBundleID,
+                contentHash: record.contentHash
             )
         default:
             return nil
@@ -133,13 +172,38 @@ extension ClipItem {
     }
 }
 
-/// Observable store of recent clipboard entries, newest first, with dedup and a size cap.
+/// Fast single-line preview helper that avoids splitting multi-MB strings.
+enum ClipTextPreview {
+    static func firstLine(of text: String, maxCharacters: Int = 200) -> String {
+        var index = text.startIndex
+        while index < text.endIndex {
+            // Find end of current line.
+            var lineEnd = index
+            while lineEnd < text.endIndex && !text[lineEnd].isNewline {
+                lineEnd = text.index(after: lineEnd)
+            }
+            let slice = text[index..<lineEnd].trimmingCharacters(in: .whitespaces)
+            if !slice.isEmpty {
+                return slice.count > maxCharacters ? String(slice.prefix(maxCharacters)) : slice
+            }
+            index = lineEnd < text.endIndex ? text.index(after: lineEnd) : lineEnd
+        }
+        return text.prefix(maxCharacters).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Observable store of recent clipboard entries, newest first, with O(1) hash dedup,
+/// lazy blob loading from SQLite, and a size cap.
 @MainActor
 final class ClipboardHistory: ObservableObject {
     @Published private(set) var items: [ClipItem] = []
 
     private var store: ClipStore?
     private let maxItems = 10_000
+    private let maxInMemoryImages = 8
+    private var hashToID: [String: UUID] = [:]
+    private var fetchedImages: [UUID: Data] = [:]
+    private var fetchedImageOrder: [UUID] = []
 
     func configure(store: ClipStore) {
         self.store = store
@@ -147,8 +211,42 @@ final class ClipboardHistory: ObservableObject {
     }
 
     private func loadFromStore() {
-        guard let store, let records = try? store.load() else { return }
+        guard let store, let records = try? store.loadMetadata() else { return }
         items = records.compactMap { ClipItem(from: $0) }
+        fetchedImages.removeAll()
+        fetchedImageOrder.removeAll()
+        rebuildHashIndex()
+    }
+
+    private func rebuildHashIndex() {
+        hashToID.removeAll(keepingCapacity: true)
+        for item in items where hashToID[item.contentHash] == nil {
+            hashToID[item.contentHash] = item.id
+        }
+    }
+
+    func imageData(for item: ClipItem) -> Data? {
+        switch item.content {
+        case .image(let data):
+            return data
+        case .storedImage:
+            if let cached = fetchedImages[item.id] {
+                touchFetchedImage(id: item.id)
+                return cached
+            }
+            guard let data = try? store?.loadImageData(id: item.id) else { return nil }
+            cacheFetchedImage(data, for: item.id)
+            return data
+        case .text, .fileURLs:
+            return nil
+        }
+    }
+
+    func richText(for item: ClipItem) -> (data: Data, type: String)? {
+        guard let type = item.richTextType else { return nil }
+        if let data = item.richTextData { return (data, type) }
+        guard let data = try? store?.loadRichTextData(id: item.id) else { return nil }
+        return (data, type)
     }
 
     func add(
@@ -158,18 +256,21 @@ final class ClipboardHistory: ObservableObject {
         richTextData: Data? = nil,
         richTextType: String? = nil
     ) {
+        if case .storedImage = content { return }
         if case .text(let text) = content,
            text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
 
-        // When deduplicating, preserve the original item's source app so that
-        // re-selecting from the history panel doesn't overwrite the origin
-        // name/bundle ID with Key Monster's own.
+        let hash = ClipContentHash.hash(for: content)
         var preservedName = sourceAppName
         var preservedBundleID = sourceAppBundleID
 
-        if let existing = items.firstIndex(where: { $0.content == content }) {
-            let old = items.remove(at: existing)
+        if let existingID = hashToID[hash],
+           let existingIndex = items.firstIndex(where: { $0.id == existingID }) {
+            let old = items.remove(at: existingIndex)
+            removeCachedImage(id: old.id)
             deleteFromStore(id: old.id)
+            // When deduplicating, preserve the original item's source app so that
+            // re-selecting from the history panel doesn't overwrite the origin.
             preservedName = old.sourceAppName
             preservedBundleID = old.sourceAppBundleID
         }
@@ -179,29 +280,73 @@ final class ClipboardHistory: ObservableObject {
             sourceAppName: preservedName,
             sourceAppBundleID: preservedBundleID,
             richTextData: richTextData,
-            richTextType: richTextType
+            richTextType: richTextType,
+            contentHash: hash
         )
         items.insert(newItem, at: 0)
+        hashToID[hash] = newItem.id
         insertIntoStore(newItem)
+        demoteExcessInMemoryImages()
 
         if items.count > maxItems {
             let overflow = items.count - maxItems
             let toRemove = Array(items.suffix(overflow))
             items.removeLast(overflow)
-            for item in toRemove { deleteFromStore(id: item.id) }
+            for item in toRemove {
+                if hashToID[item.contentHash] == item.id {
+                    hashToID.removeValue(forKey: item.contentHash)
+                }
+                removeCachedImage(id: item.id)
+                deleteFromStore(id: item.id)
+            }
         }
     }
 
     func clear() {
         items.removeAll()
-        try? store?.deleteAll()
+        hashToID.removeAll()
+        fetchedImages.removeAll()
+        fetchedImageOrder.removeAll()
+        store?.deleteAllBackground()
+    }
+
+    private func demoteExcessInMemoryImages() {
+        guard store != nil else { return }
+        var inlineCount = 0
+        for index in items.indices {
+            if case .image = items[index].content {
+                inlineCount += 1
+                if inlineCount > maxInMemoryImages {
+                    items[index] = items[index].demotedToStoredImage()
+                }
+            }
+        }
+    }
+
+    private func cacheFetchedImage(_ data: Data, for id: UUID) {
+        fetchedImages[id] = data
+        touchFetchedImage(id: id)
+        while fetchedImageOrder.count > maxInMemoryImages {
+            let evicted = fetchedImageOrder.removeFirst()
+            fetchedImages.removeValue(forKey: evicted)
+        }
+    }
+
+    private func touchFetchedImage(id: UUID) {
+        fetchedImageOrder.removeAll { $0 == id }
+        fetchedImageOrder.append(id)
+    }
+
+    private func removeCachedImage(id: UUID) {
+        fetchedImages.removeValue(forKey: id)
+        fetchedImageOrder.removeAll { $0 == id }
     }
 
     private func insertIntoStore(_ item: ClipItem) {
-        try? store?.insert(item.asRecord())
+        store?.insertBackground(item.asRecord())
     }
 
     private func deleteFromStore(id: UUID) {
-        try? store?.delete(id: id)
+        store?.deleteBackground(id: id)
     }
 }

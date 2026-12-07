@@ -146,4 +146,51 @@ final class FaviconStoreTests: XCTestCase {
 
         XCTAssertNil(store.images["example.com"])
     }
+
+    func testNegativeCacheSkipsRetriesWithinTTLAndRetriesAfterExpiry() async {
+        var now = Date(timeIntervalSince1970: 1_000)
+        var fetches = 0
+        var shouldSucceed = false
+        let store = FaviconStore(
+            cacheDirectory: directory,
+            negativeCacheTTL: 600,
+            fetchData: { url in
+                fetches += 1
+                if shouldSucceed, url.lastPathComponent == "favicon.ico" {
+                    return Self.onePixelPNG
+                }
+                return nil
+            },
+            now: { now }
+        )
+
+        await store.request(for: "https://missing.example")
+        let initialFetches = fetches
+        XCTAssertGreaterThan(initialFetches, 0)
+        XCTAssertNil(store.images["missing.example"])
+
+        // Within TTL: repeated request must not hit network again.
+        now = now.addingTimeInterval(300)
+        await store.request(for: "https://missing.example")
+        XCTAssertEqual(fetches, initialFetches)
+
+        // Past TTL: retry proceeds and caches the icon on success.
+        shouldSucceed = true
+        now = now.addingTimeInterval(301)
+        await store.request(for: "https://missing.example")
+        XCTAssertNotNil(store.images["missing.example"])
+    }
+
+    func testEvictsOldestImageWhenExceedingMaxCachedImages() async {
+        let store = FaviconStore(cacheDirectory: directory, maxCachedImages: 2) { _ in
+            Self.onePixelPNG
+        }
+        await store.request(for: "https://one.example")
+        await store.request(for: "https://two.example")
+        await store.request(for: "https://three.example")
+
+        XCTAssertNil(store.images["one.example"])
+        XCTAssertNotNil(store.images["two.example"])
+        XCTAssertNotNil(store.images["three.example"])
+    }
 }

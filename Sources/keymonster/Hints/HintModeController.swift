@@ -34,6 +34,9 @@ final class HintModeController {
     private let keyInput = HintKeyPanel()
     private var session: Session?
     private var noticeTask: Task<Void, Never>?
+    private var scanTask: Task<Void, Never>?
+    private var pendingButton: MouseClicker.Button?
+    private var activationGeneration = 0
 
     var isActive: Bool { session != nil }
 
@@ -47,7 +50,11 @@ final class HintModeController {
     /// Fired by the global hotkeys. Pressing the active mode's shortcut again
     /// dismisses; pressing the other mode's shortcut switches button.
     func toggle(button: MouseClicker.Button) {
-        if let session {
+        if let pending = pendingButton, scanTask != nil {
+            let switching = button != pending
+            dismiss()
+            guard switching else { return }
+        } else if let session {
             let switching = button != session.button
             dismiss()
             guard switching else { return }
@@ -59,14 +66,40 @@ final class HintModeController {
         guard Paster.isTrusted else { Paster.requestAccess(); return }
         // Terminals draw their text themselves, so the AX scan finds none of
         // its links; kitty's are read from its screen text instead.
+        scanTask?.cancel()
         noticeTask?.cancel()
         noticeTask = nil
         overlay.hide()
-        let scan = AXHintTargetFinder.scan()
+        activationGeneration &+= 1
+        let gen = activationGeneration
+        pendingButton = button
         let frontmost = NSWorkspace.shared.frontmostApplication
         let findFiles = !filePathScript.isEmpty
-        let terminal = frontmost.map { KittyLinkScanner.scan($0, findFiles: findFiles) }
-            ?? KittyLinkScanner.Outcome()
+
+        scanTask = Task { @MainActor [weak self] in
+            async let axScan = AXHintTargetFinder.scanAsync()
+            async let terminalScan: KittyLinkScanner.Outcome = {
+                if let frontmost {
+                    return await KittyLinkScanner.scanAsync(frontmost, findFiles: findFiles)
+                }
+                return KittyLinkScanner.Outcome()
+            }()
+            let (scan, terminal) = await (axScan, terminalScan)
+            guard let self, !Task.isCancelled, self.activationGeneration == gen else { return }
+            self.scanTask = nil
+            self.pendingButton = nil
+            self.finishActivation(
+                button: button, frontmost: frontmost, scan: scan, terminal: terminal
+            )
+        }
+    }
+
+    private func finishActivation(
+        button: MouseClicker.Button,
+        frontmost: NSRunningApplication?,
+        scan: AXHintTargetFinder.Scan?,
+        terminal: KittyLinkScanner.Outcome
+    ) {
         let found = (scan?.targets ?? []) + terminal.targets
         guard let windowFrame = scan?.windowFrame, !found.isEmpty else {
             log.info("no hint targets in the frontmost window")
@@ -195,6 +228,10 @@ final class HintModeController {
     }
 
     func dismiss() {
+        activationGeneration &+= 1
+        scanTask?.cancel()
+        scanTask = nil
+        pendingButton = nil
         noticeTask?.cancel()
         noticeTask = nil
         keyInput.stop()

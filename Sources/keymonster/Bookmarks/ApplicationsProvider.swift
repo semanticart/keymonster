@@ -47,10 +47,43 @@ final class ApplicationsProvider: SuggestionProvider {
         return apps
     }
 
+    @MainActor private static var cachedEntries: (apps: [(name: String, path: String)], updatedAt: Date)?
+    @MainActor private static var refreshTask: Task<Void, Never>?
+
+    /// Returns a provider backed by cached installed applications, refreshing
+    /// asynchronously in the background when older than `ttl`.
+    @MainActor
+    static func cached(ttl: TimeInterval = 30) -> ApplicationsProvider {
+        let now = Date()
+        if let entry = cachedEntries {
+            if now.timeIntervalSince(entry.updatedAt) >= ttl, refreshTask == nil {
+                refreshTask = Task { @MainActor in
+                    let fresh = await Task.detached(priority: .utility) {
+                        scan(defaultDirectories)
+                    }.value
+                    cachedEntries = (fresh, Date())
+                    refreshTask = nil
+                }
+            }
+            return ApplicationsProvider(apps: entry.apps)
+        }
+        let scanned = scan(defaultDirectories)
+        cachedEntries = (scanned, now)
+        return ApplicationsProvider(apps: scanned)
+    }
+
+    @MainActor
+    static func clearCache() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        cachedEntries = nil
+    }
+
     func suggestions(for query: String) -> [Bookmark] {
+        let prepared = FuzzyMatch.PreparedQuery(query)
         struct Match { let score: Int; let index: Int; let app: (name: String, path: String) }
         let matches = apps.enumerated().compactMap { index, app -> Match? in
-            FuzzyMatch.scoreWords(app.name, query: query).map { Match(score: $0, index: index, app: app) }
+            FuzzyMatch.scoreWords(app.name, query: prepared).map { Match(score: $0, index: index, app: app) }
         }
         return matches
             .sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }

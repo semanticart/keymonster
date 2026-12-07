@@ -37,6 +37,8 @@ final class ScrollModeController {
     private let keyInput = HintKeyPanel()
     private let scroller = SmoothScroller()
     private var phase: Phase = .inactive
+    private var lastOutlineRefresh: Date = .distantPast
+    private let outlineRefreshInterval: TimeInterval = 0.2
 
     var isActive: Bool {
         if case .inactive = phase { return false }
@@ -126,6 +128,7 @@ final class ScrollModeController {
     }
 
     private func startScrolling(_ session: Session, index: Int) {
+        lastOutlineRefresh = .distantPast
         phase = .scrolling(session, index: index)
         showActivePane(session, index: index)
         log.debug("scrolling pane \(index) of \(session.panes.count)")
@@ -201,7 +204,10 @@ final class ScrollModeController {
             }
             let rect = visibleRect(of: session.panes[index], in: session)
             scroller.scroll(pixels: pixels, at: CGPoint(x: rect.midX, y: rect.midY))
-            refreshOutline(session, index: index)
+            let now = Date()
+            if now.timeIntervalSince(lastOutlineRefresh) >= outlineRefreshInterval {
+                refreshOutline(session, index: index, now: now)
+            }
         }
     }
 
@@ -213,21 +219,22 @@ final class ScrollModeController {
             NSSound.beep()
             return
         }
+        scroller.cancel()
         if !settings.largestScrollDomains.contains(host) {
             settings.largestScrollDomains.append(host)
         }
         var narrowed = session
         narrowed.panes = [biggest]
         narrowed.ruleHost = host
-        phase = .scrolling(narrowed, index: 0)
-        showActivePane(narrowed, index: 0)
+        startScrolling(narrowed, index: 0)
     }
 
     /// Keeps the outline honest while scrolling: panes rarely move, but ones
     /// that do (a collapsing sidebar, a closing sheet) drag their outline
     /// along, and a pane that vanished ends the mode instead of scrolling
     /// blind.
-    private func refreshOutline(_ session: Session, index: Int) {
+    private func refreshOutline(_ session: Session, index: Int, now: Date) {
+        lastOutlineRefresh = now
         var session = session
         guard let frame = AXScrollPaneFinder.currentFrame(of: session.panes[index]),
               ScrollPaneFilter.isUsable(visible: frame.intersection(session.windowFrame)) else {
@@ -242,6 +249,7 @@ final class ScrollModeController {
 
     func dismiss() {
         scroller.cancel()
+        lastOutlineRefresh = .distantPast
         keyInput.stop()
         overlay.hide()
         phase = .inactive

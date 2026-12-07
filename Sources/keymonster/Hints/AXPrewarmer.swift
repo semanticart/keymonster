@@ -52,11 +52,15 @@ final class AXPrewarmer {
 
     private func enableAccessibility(for app: NSRunningApplication) {
         let pid = app.processIdentifier
-        guard !warmedPIDs.contains(pid),
-              let axApp = AXClient.application(app),
-              WebApp.isWebBacked(app) else { return }
+        guard !warmedPIDs.contains(pid), !AXClient.isOwnProcess(app), pid > 0 else { return }
         warmedPIDs.insert(pid)
-        log.debug("pre-warming \(app.bundleIdentifier ?? "?", privacy: .public)")
-        AXClient.enableWebAccessibility(for: axApp)
+        let bundleID = app.bundleIdentifier
+        let bundleURL = app.bundleURL
+        DispatchQueue.global(qos: .utility).async {
+            guard WebApp.isWebBacked(bundleID: bundleID, bundleURL: bundleURL) else { return }
+            log.debug("pre-warming \(bundleID ?? "?", privacy: .public)")
+            let axApp = AXClient.application(pid: pid)
+            AXClient.enableWebAccessibility(for: axApp)
+        }
     }
 }

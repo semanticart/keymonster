@@ -348,4 +348,48 @@ final class KittyPaddingTests: XCTestCase {
         XCTAssertEqual(options.configs, ["/a.conf", "/b.conf", "/c.conf"])
         XCTAssertEqual(options.overrides, ["window_padding_width 12", "font_size 14"])
     }
+
+    func testSharedLayoutMatchesSinglePassScansAndHandlesLargeNonASCIIScreens() {
+        let rule = String(repeating: "─", count: 30)
+        let screen = (0..<60).map { row -> String in
+            if row == 10 { return "│ https://example.com/item/\(row) 🎉 Sources/App.swift:12:4 │" }
+            if row == 50 || row == 52 { return rule }
+            if row == 48 { return "  ! make test" }
+            return "│ 日本語のテキストと 🎉 ボーダー \(row) │"
+        }.joined(separator: "\n")
+
+        let layout = TerminalLinks.layout(inANSI: screen, columns: 200)
+        XCTAssertEqual(TerminalLinks.find(in: layout), TerminalLinks.find(inANSI: screen, columns: 200))
+        XCTAssertEqual(TerminalLinks.findPaths(in: layout), TerminalLinks.findPaths(inANSI: screen, columns: 200))
+        let region = BangSuggestions.Region(columns: 0..<200, rows: 0..<60)
+        XCTAssertEqual(
+            BangSuggestions.find(in: layout, regions: [region]),
+            BangSuggestions.find(inANSI: screen, columns: 200, regions: [region])
+        )
+        XCTAssertEqual(TerminalLinks.find(in: layout).map(\.url), ["https://example.com/item/10"])
+        XCTAssertEqual(TerminalLinks.findPaths(in: layout).first?.text, "Sources/App.swift")
+    }
+
+    func testKittyPaddingCacheHitsSameSignatureAndInvalidatesOnChange() {
+        KittyPadding.clearConfigCache()
+        defer { KittyPadding.clearConfigCache() }
+
+        var computations = 0
+        let first = KittyPadding.configured(pid: 99_991, configSignature: "sig-1") {
+            computations += 1
+            return KittyPadding(left: 8, top: 8, right: 8, bottom: 8)
+        }
+        let second = KittyPadding.configured(pid: 99_991, configSignature: "sig-1") {
+            computations += 1
+            return KittyPadding(left: 16, top: 16, right: 16, bottom: 16)
+        }
+        let invalidated = KittyPadding.configured(pid: 99_991, configSignature: "sig-2") {
+            computations += 1
+            return KittyPadding(left: 20, top: 20, right: 20, bottom: 20)
+        }
+
+        XCTAssertEqual(computations, 2)
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(invalidated, KittyPadding(left: 20, top: 20, right: 20, bottom: 20))
+    }
 }

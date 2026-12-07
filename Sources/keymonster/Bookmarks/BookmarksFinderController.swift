@@ -38,8 +38,8 @@ final class BookmarksFinderController {
     private func show() {
         log.debug("show bookmarks finder")
         try? BookmarksStore.ensureExists()
-        var providers: [SuggestionProvider] = ProviderStore.load()
-        if AppSettings.shared.appsInPalette { providers.append(ApplicationsProvider()) }
+        var providers: [SuggestionProvider] = ProviderStore.loadCached()
+        if AppSettings.shared.appsInPalette { providers.append(ApplicationsProvider.cached()) }
         viewModel.present(bookmarks: BookmarksStore.load(), providers: providers)
         host.show()
     }

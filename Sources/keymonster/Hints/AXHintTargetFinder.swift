@@ -33,7 +33,13 @@ enum AXHintTargetFinder {
         var foundWebContent: Bool
     }
 
-    static func scan() -> Scan? {
+    private struct ScanSetup {
+        let window: AXUIElement
+        let windowFrame: CGRect
+        let webBacked: Bool
+    }
+
+    private static func prepareScan() -> ScanSetup? {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let axApp = AXClient.application(app) else { return nil }
 
@@ -52,20 +58,12 @@ enum AXHintTargetFinder {
             log.info("no focused window for \(app.bundleIdentifier ?? "?")")
             return nil
         }
+        return ScanSetup(window: window, windowFrame: windowFrame, webBacked: webBacked)
+    }
 
-        // The first pass on a freshly-enabled Chromium/Electron window often sees
-        // only the native chrome (toolbar, traffic lights) because the AXWebArea
-        // hasn't been built yet. Re-walk until the web content shows up, bounded
-        // so a native window or an empty page can't stall activation.
-        let deadline = Date().addingTimeInterval(tenacityBudget)
-        var result = walk(window: window, windowFrame: windowFrame)
-        var attempts = 1
-        while webBacked, !result.foundWebContent, Date() < deadline {
-            usleep(50_000)
-            result = walk(window: window, windowFrame: windowFrame)
-            attempts += 1
-        }
-
+    private static func finalizeScan(
+        _ result: Walk, windowFrame: CGRect, attempts: Int, webBacked: Bool
+    ) -> Scan {
         // The walk only dedupes pixel-identical frames; this folds nested
         // wrappers and near-coincident frames that are really one click.
         let coalesced = HintTargetFilter.coalesced(result.targets)
@@ -74,6 +72,37 @@ enum AXHintTargetFinder {
             \(attempts) walk(s), webBacked=\(webBacked), webContent=\(result.foundWebContent)
             """)
         return Scan(targets: coalesced, windowFrame: windowFrame)
+    }
+
+    static func scan() -> Scan? {
+        guard let setup = prepareScan() else { return nil }
+        let deadline = Date().addingTimeInterval(tenacityBudget)
+        var result = walk(window: setup.window, windowFrame: setup.windowFrame)
+        var attempts = 1
+        while setup.webBacked, !result.foundWebContent, Date() < deadline {
+            usleep(50_000)
+            result = walk(window: setup.window, windowFrame: setup.windowFrame)
+            attempts += 1
+        }
+        return finalizeScan(result, windowFrame: setup.windowFrame, attempts: attempts, webBacked: setup.webBacked)
+    }
+
+    static func scanAsync() async -> Scan? {
+        guard let setup = prepareScan() else { return nil }
+        // The first pass on a freshly-enabled Chromium/Electron window often sees
+        // only the native chrome (toolbar, traffic lights) because the AXWebArea
+        // hasn't been built yet. Re-walk until the web content shows up, bounded
+        // so a native window or an empty page can't stall activation.
+        let deadline = Date().addingTimeInterval(tenacityBudget)
+        var result = walk(window: setup.window, windowFrame: setup.windowFrame)
+        var attempts = 1
+        while setup.webBacked, !result.foundWebContent, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled else { return nil }
+            result = walk(window: setup.window, windowFrame: setup.windowFrame)
+            attempts += 1
+        }
+        return finalizeScan(result, windowFrame: setup.windowFrame, attempts: attempts, webBacked: setup.webBacked)
     }
 
     /// A single breadth-first sweep of `window` for clickable, on-screen targets.

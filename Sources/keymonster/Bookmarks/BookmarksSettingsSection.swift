@@ -10,7 +10,7 @@ struct BookmarksSettingsSection: View {
     @ObservedObject var settings: AppSettings
     let isConflicting: Bool
     @ObservedObject private var scriptLog = ScriptLog.shared
-    @State private var bookmarkCount = BookmarksStore.load().count
+    @State private var bookmarkCount = 0
     @State private var copiedInstructions = false
 
     private var lastFailure: ScriptLog.Failure? {

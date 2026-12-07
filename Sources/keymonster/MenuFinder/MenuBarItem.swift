@@ -25,12 +25,29 @@ struct MenuBarItem: Identifiable, Equatable {
 /// rewards matches that are consecutive or land on word boundaries, so the
 /// closest item floats to the top and Return runs it.
 enum FuzzyMatch {
+    /// Pre-split, lowercased query words so filtering thousands of candidates
+    /// doesn't re-split and re-lowercase the query on every item.
+    struct PreparedQuery {
+        let isEmpty: Bool
+        fileprivate let words: [[Character]]
+
+        init(_ query: String) {
+            let splitWords = query.lowercased().split(whereSeparator: \.isWhitespace)
+            self.isEmpty = splitWords.isEmpty
+            self.words = splitWords.map { Array($0) }
+        }
+    }
+
     /// Returns a score (higher is better) if every query character appears in
     /// `candidate` in order, or nil if it isn't a subsequence at all. An empty
     /// query scores 0 (everything matches).
     static func score(_ candidate: String, query: String) -> Int? {
-        let cand = Array(candidate.lowercased())
         let needle = Array(query.lowercased())
+        guard !needle.isEmpty else { return 0 }
+        return score(candidateChars: Array(candidate.lowercased()), needle: needle)
+    }
+
+    private static func score(candidateChars: [Character], needle: [Character]) -> Int? {
         guard !needle.isEmpty else { return 0 }
 
         var score = 0
@@ -38,7 +55,7 @@ enum FuzzyMatch {
         var lastMatch = -1
         var matched = 0
 
-        for (index, char) in cand.enumerated() where matched < needle.count {
+        for (index, char) in candidateChars.enumerated() where matched < needle.count {
             guard char == needle[matched] else { continue }
             score += 1
             if lastMatch == index - 1 {
@@ -47,7 +64,7 @@ enum FuzzyMatch {
             } else {
                 consecutive = 0
             }
-            if index == 0 || isBoundary(cand[index - 1]) {
+            if index == 0 || isBoundary(candidateChars[index - 1]) {
                 score += 10 // matching the start of a word (e.g. an initial)
             }
             lastMatch = index
@@ -64,35 +81,38 @@ enum FuzzyMatch {
     /// appearing in the order they were typed earns a bonus. A single-word
     /// query scores exactly like `score`.
     static func scoreWords(_ candidate: String, query: String) -> Int? {
-        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
-        if words.count <= 1 { return score(candidate, query: words.first ?? "") }
+        scoreWords(candidate, query: PreparedQuery(query))
+    }
 
-        let cand = candidate.lowercased()
+    static func scoreWords(_ candidate: String, query: PreparedQuery) -> Int? {
+        guard !query.isEmpty else { return 0 }
+        let candidateChars = Array(candidate.lowercased())
+        if query.words.count == 1 {
+            return score(candidateChars: candidateChars, needle: query.words[0])
+        }
+
         var total = 0
         var positions: [Int] = []
-        for word in words {
-            guard let wordScore = score(candidate, query: word) else { return nil }
-            let lowered = word.lowercased()
+        positions.reserveCapacity(query.words.count)
+        for needle in query.words {
+            guard let wordScore = score(candidateChars: candidateChars, needle: needle) else { return nil }
             total += wordScore
-            if let start = wordPrefixOffset(cand, prefix: lowered) {
+            if let start = wordPrefixOffset(candidateChars, needle: needle) {
                 total += start == 0 ? 30 : 15
                 positions.append(start)
             } else {
-                let first = cand.firstIndex(of: lowered.first!)
-                positions.append(first.map { cand.distance(from: cand.startIndex, to: $0) } ?? 0)
+                positions.append(candidateChars.firstIndex(of: needle[0]) ?? 0)
             }
         }
         if zip(positions, positions.dropFirst()).allSatisfy({ $0 < $1 }) { total += 25 }
         return total
     }
 
-    /// Character offset of the first word in `text` that starts with `prefix`.
-    private static func wordPrefixOffset(_ text: String, prefix: String) -> Int? {
-        let chars = Array(text)
-        let needle = Array(prefix)
+    /// Character offset of the first word in `chars` that starts with `needle`.
+    private static func wordPrefixOffset(_ chars: [Character], needle: [Character]) -> Int? {
         guard !needle.isEmpty, chars.count >= needle.count else { return nil }
         for start in 0...(chars.count - needle.count) where start == 0 || isBoundary(chars[start - 1]) {
-            if Array(chars[start..<start + needle.count]) == needle { return start }
+            if chars[start..<(start + needle.count)].elementsEqual(needle) { return start }
         }
         return nil
     }
@@ -107,14 +127,14 @@ enum MenuItemFilter {
     /// The items that match `query`, best match first; the full list in menu
     /// order when the query is empty. Ties keep their original order (stable).
     static func filter(_ items: [MenuBarItem], query: String) -> [MenuBarItem] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return items }
+        let prepared = FuzzyMatch.PreparedQuery(query)
+        guard !prepared.isEmpty else { return items }
 
         // Carry the original index so ties keep menu order (a stable sort).
         struct Scored { let item: MenuBarItem; let score: Int; let index: Int }
         return items.enumerated()
             .compactMap { index, item -> Scored? in
-                guard let score = FuzzyMatch.scoreWords(item.searchString, query: trimmed) else { return nil }
+                guard let score = FuzzyMatch.scoreWords(item.searchString, query: prepared) else { return nil }
                 return Scored(item: item, score: score, index: index)
             }
             .sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }

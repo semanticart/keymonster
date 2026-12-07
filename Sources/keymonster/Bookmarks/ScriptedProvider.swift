@@ -117,6 +117,43 @@ enum ProviderStore {
             .appendingPathComponent(directoryName)
     }
 
+    @MainActor private static var cache: [URL: (signature: [String], providers: [ScriptedProvider])] = [:]
+
+    @MainActor
+    static func clearCache() {
+        cache.removeAll()
+    }
+
+    /// Cached variant for the Palette UI: returns previously compiled `JSContext`
+    /// providers whenever the `.js` files and their `(mtime, size)` match.
+    @MainActor
+    static func loadCached(from directory: URL = defaultDirectory()) -> [ScriptedProvider] {
+        let key = directory.standardizedFileURL
+        let signature = directorySignature(at: key)
+        if let cached = cache[key], cached.signature == signature {
+            return cached.providers
+        }
+        let providers = load(from: key)
+        cache[key] = (signature, providers)
+        return providers
+    }
+
+    private static func directorySignature(at directory: URL) -> [String] {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: keys
+        )) ?? []
+        return files
+            .filter { $0.pathExtension == "js" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .map { file in
+                let values = try? file.resourceValues(forKeys: Set(keys))
+                let mtime = values?.contentModificationDate?.timeIntervalSinceReferenceDate ?? -1
+                let size = values?.fileSize ?? -1
+                return "\(file.lastPathComponent):\(mtime):\(size)"
+            }
+    }
+
     /// The loadable providers in `directory`, in filename order. A missing
     /// directory yields none; a script that can't be read or doesn't load is
     /// skipped and reported to `onFailure` (file name, reason) — by default,

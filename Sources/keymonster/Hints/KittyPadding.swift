@@ -110,10 +110,18 @@ struct KittyPadding: Equatable {
 
     /// The padding of the running kitty `app`'s window whose text area is
     /// `frame`: the config's, corrected by measuring the window when a tty of
-    /// its foreground group can be read. Re-read on every call (config about
-    /// 50 ms) so config edits reloaded with ctrl+shift+f5 are picked up.
+    /// its foreground group can be read.
     static func of(_ app: NSRunningApplication, frame: CGRect, foregroundPIDs: [Int]) -> KittyPadding {
-        let config = configured(app)
+        of(pid: app.processIdentifier, executableURL: app.executableURL, frame: frame, foregroundPIDs: foregroundPIDs)
+    }
+
+    static func of(
+        pid: pid_t,
+        executableURL: URL?,
+        frame: CGRect,
+        foregroundPIDs: [Int]
+    ) -> KittyPadding {
+        let config = configured(pid: pid, executableURL: executableURL)
         guard let cells = cellAreaInPixels(foregroundPIDs: foregroundPIDs),
               let scale = backingScale(at: frame) else {
             log.debug("kitty padding: not measurable; using the config's")
@@ -127,21 +135,71 @@ struct KittyPadding: Equatable {
         return padding
     }
 
-    private static func configured(_ app: NSRunningApplication) -> KittyPadding {
-        let pid = app.processIdentifier
-        guard let python = app.executableURL else { return .zero }
-        let options = launchOptions(fromArguments: arguments(of: pid))
-        var environment = ProcessInfo.processInfo.environment
-        environment["KM_CFG"] = json(options.configs)
-        environment["KM_OV"] = json(options.overrides)
-        guard let data = KittyRemote.execute(
-                  python, ["+runpy", effectiveScript], environment: environment, timeout: 3
-              ),
-              let padding = parse(data) else {
-            log.error("couldn't read kitty's window padding; assuming none")
-            return .zero
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var configCache: [pid_t: (signature: String, padding: KittyPadding)] = [:]
+
+    static func clearConfigCache() {
+        cacheLock.lock()
+        configCache.removeAll()
+        cacheLock.unlock()
+    }
+
+    static func configured(
+        pid: pid_t,
+        configSignature: String,
+        compute: () -> KittyPadding
+    ) -> KittyPadding {
+        cacheLock.lock()
+        let cached = configCache[pid]
+        cacheLock.unlock()
+        if let cached, cached.signature == configSignature {
+            return cached.padding
         }
+        let padding = compute()
+        cacheLock.lock()
+        configCache[pid] = (signature: configSignature, padding: padding)
+        cacheLock.unlock()
         return padding
+    }
+
+    static func configSignature(configs: [String], overrides: [String]) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let paths: [String] = configs.isEmpty
+            ? [
+                (ProcessInfo.processInfo.environment["KITTY_CONFIG_DIRECTORY"] ?? "\(home)/.config/kitty")
+                    + "/kitty.conf"
+            ]
+            : configs.map { path in
+                path.hasPrefix("~/") ? home + String(path.dropFirst()) : path
+            }
+        let fileStamps = paths.map { path -> String in
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+                  let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate,
+                  let size = (attrs[.size] as? NSNumber)?.int64Value else {
+                return "\(path):missing"
+            }
+            return "\(path):\(mtime):\(size)"
+        }
+        return (fileStamps + overrides).joined(separator: "|")
+    }
+
+    private static func configured(pid: pid_t, executableURL: URL?) -> KittyPadding {
+        guard let python = executableURL else { return .zero }
+        let options = launchOptions(fromArguments: arguments(of: pid))
+        let signature = configSignature(configs: options.configs, overrides: options.overrides)
+        return configured(pid: pid, configSignature: signature) {
+            var environment = ProcessInfo.processInfo.environment
+            environment["KM_CFG"] = json(options.configs)
+            environment["KM_OV"] = json(options.overrides)
+            guard let data = KittyRemote.execute(
+                      python, ["+runpy", effectiveScript], environment: environment, timeout: 3
+                  ),
+                  let padding = parse(data) else {
+                log.error("couldn't read kitty's window padding; assuming none")
+                return .zero
+            }
+            return padding
+        }
     }
 
     /// Backing scale of the screen holding the center of `frame` (AX

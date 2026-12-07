@@ -52,4 +52,21 @@ final class BookmarksStoreTests: XCTestCase {
         XCTAssertEqual(bookmarks.map(\.title), ["Hacker News", "Foo, Bar"])
         XCTAssertEqual(bookmarks.map(\.url), ["https://news.ycombinator.com", "https://example.com"])
     }
+
+    func testLoadInvalidatesCacheWhenFileChanges() throws {
+        BookmarksStore.clearCache()
+        defer { BookmarksStore.clearCache() }
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try "title,url\nOne,https://one.example\n".write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(BookmarksStore.load(from: url).map(\.title), ["One"])
+
+        try "title,url\nOne,https://one.example\nTwo,https://two.example\n"
+            .write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(5)],
+            ofItemAtPath: url.path
+        )
+        XCTAssertEqual(BookmarksStore.load(from: url).map(\.title), ["One", "Two"])
+    }
 }

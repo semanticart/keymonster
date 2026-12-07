@@ -28,7 +28,11 @@ enum BangSuggestions {
     }
 
     static func find(inANSI text: String, columns: Int, regions: [Region]) -> [BangSuggestion] {
-        let rows = TerminalLinks.rows(inANSI: text, columns: columns)
+        find(in: TerminalLinks.layout(inANSI: text, columns: columns), regions: regions)
+    }
+
+    static func find(in layout: TerminalLinks.Layout, regions: [Region]) -> [BangSuggestion] {
+        let rows = TerminalLinks.rows(in: layout)
         return regions.flatMap { find(in: rows, region: $0) }
     }
 

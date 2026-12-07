@@ -121,9 +121,7 @@ enum ScreencastRunner {
             model.searchText.removeLast()
             recorder.hold(0.06)
         }
-        model.selectedID = history.items.first {
-            if case .image = $0.content { return true } else { return false }
-        }?.id
+        model.selectedID = history.items.first { $0.content.isImage }?.id
         recorder.hold(1.5)
 
         recorder.end(fading: state)

@@ -6,6 +6,7 @@ import AppKit
 /// to match the history and menu-search panels.
 struct BookmarksFinderContent: View {
     @ObservedObject var model: BookmarksFinderViewModel
+    @ObservedObject private var favicons = FaviconStore.shared
 
     var onActivate: (Bookmark) -> Void = { _ in }
 
@@ -66,7 +67,11 @@ struct BookmarksFinderContent: View {
             ScrollView {
                 LazyVStack(spacing: 3 * uiScale) {
                     ForEach(model.filteredBookmarks) { bookmark in
-                        BookmarkRow(bookmark: bookmark, isSelected: bookmark.id == model.selectedID) {
+                        BookmarkRow(
+                            bookmark: bookmark,
+                            isSelected: bookmark.id == model.selectedID,
+                            favicon: favicon(for: bookmark)
+                        ) {
                             model.selectedID = bookmark.id
                             onActivate(bookmark)
                         }
@@ -82,6 +87,11 @@ struct BookmarksFinderContent: View {
                 }
             }
         }
+    }
+
+    private func favicon(for bookmark: Bookmark) -> NSImage? {
+        guard bookmark.icon == nil, !bookmark.isLocalPath else { return nil }
+        return FaviconStore.host(of: bookmark.url).flatMap { favicons.images[$0] }
     }
 
     // MARK: - Footer
@@ -100,32 +110,53 @@ struct BookmarksFinderContent: View {
 
 // MARK: - Row
 
+@MainActor
+private enum RowIconCache {
+    private static var images: [String: NSImage] = [:]
+    private static let limit = 256
+
+    static func localIcon(for path: String) -> NSImage {
+        let key = "local:" + path
+        if let cached = images[key] { return cached }
+        let icon = NSWorkspace.shared.icon(forFile: path)
+        store(icon, for: key)
+        return icon
+    }
+
+    static func customIcon(for spec: String?) -> NSImage? {
+        guard let spec else { return nil }
+        let key = "custom:" + spec
+        if let cached = images[key] { return cached }
+        let resolved: NSImage?
+        switch RowIcon(spec) {
+        case .imageData(let data): resolved = NSImage(data: data)
+        case .path(let path): resolved = NSImage(contentsOfFile: path) ?? NSWorkspace.shared.icon(forFile: path)
+        case .symbol(let name): resolved = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        case nil: resolved = nil
+        }
+        if let resolved { store(resolved, for: key) }
+        return resolved
+    }
+
+    private static func store(_ image: NSImage, for key: String) {
+        if images.count >= limit { images.removeAll(keepingCapacity: true) }
+        images[key] = image
+    }
+}
+
 private struct BookmarkRow: View {
     let bookmark: Bookmark
     let isSelected: Bool
+    let favicon: NSImage?
     let onTap: () -> Void
 
-    @ObservedObject private var favicons = FaviconStore.shared
-
-    private var favicon: NSImage? {
-        FaviconStore.host(of: bookmark.url).flatMap { favicons.images[$0] }
-    }
-
-    /// The Finder icon for a local-path bookmark — synchronous and already
-    /// local, unlike a favicon, so it needs no caching of its own.
     private var localIcon: NSImage? {
         guard bookmark.isLocalPath, let path = bookmark.resolvedURL?.path else { return nil }
-        return NSWorkspace.shared.icon(forFile: path)
+        return RowIconCache.localIcon(for: path)
     }
 
-    /// A provider-supplied icon, or nil to use the default favicon/Finder icon.
     private var customIcon: NSImage? {
-        switch RowIcon(bookmark.icon) {
-        case .imageData(let data): return NSImage(data: data)
-        case .path(let path): return NSImage(contentsOfFile: path) ?? NSWorkspace.shared.icon(forFile: path)
-        case .symbol(let name): return NSImage(systemSymbolName: name, accessibilityDescription: nil)
-        case nil: return nil
-        }
+        RowIconCache.customIcon(for: bookmark.icon)
     }
 
     var body: some View {
@@ -147,8 +178,8 @@ private struct BookmarkRow: View {
             }
         }
         .task(id: bookmark.url) {
-            guard !bookmark.isLocalPath else { return }
-            await favicons.request(for: bookmark.url)
+            guard bookmark.icon == nil, !bookmark.isLocalPath else { return }
+            await FaviconStore.shared.request(for: bookmark.url)
         }
     }
 

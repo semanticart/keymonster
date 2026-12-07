@@ -16,15 +16,34 @@ enum FaviconLinkParser {
         ["apple-touch-icon", "apple-touch-icon-precomposed"]
     ]
 
+    private static let headScanLimit = 65_536
+
+    private static let linkTagRegex = try! NSRegularExpression( // swiftlint:disable:this force_try
+        pattern: "<link\\b[^>]*>", options: [.caseInsensitive]
+    )
+    private static let relDoubleRegex = attributeRegex("rel", quote: "\"", negated: "\"")
+    private static let relSingleRegex = attributeRegex("rel", quote: "'", negated: "'")
+    private static let hrefDoubleRegex = attributeRegex("href", quote: "\"", negated: "\"")
+    private static let hrefSingleRegex = attributeRegex("href", quote: "'", negated: "'")
+
+    private static func attributeRegex(_ name: String, quote: String, negated: String) -> NSRegularExpression {
+        try! NSRegularExpression( // swiftlint:disable:this force_try
+            pattern: "\\b\(name)\\s*=\\s*\(quote)([^\(negated)]*)\(quote)",
+            options: [.caseInsensitive]
+        )
+    }
+
     /// The best icon url declared in `html`'s `<link>` tags, resolved against
     /// `pageURL` (so a relative or protocol-relative href still works), or
     /// nil if none of the recognized rel values are present.
     static func iconURL(in html: String, pageURL: URL) -> URL? {
-        let tags = linkTags(in: html)
+        let head = headSlice(of: html)
+        let tags = linkTags(in: head)
         for tier in relTiers {
             for tag in tags {
-                guard let rel = attribute("rel", in: tag)?.lowercased(), tier.contains(rel),
-                      let href = attribute("href", in: tag),
+                guard let rel = attribute(double: relDoubleRegex, single: relSingleRegex, in: tag)?.lowercased(),
+                      tier.contains(rel),
+                      let href = attribute(double: hrefDoubleRegex, single: hrefSingleRegex, in: tag),
                       let url = URL(string: href, relativeTo: pageURL) else { continue }
                 return url.absoluteURL
             }
@@ -32,25 +51,31 @@ enum FaviconLinkParser {
         return nil
     }
 
+    /// Slices HTML up to `</head>` (or caps at 64 KB) so multi-megabyte bodies aren't regex-scanned.
+    private static func headSlice(of html: String) -> String {
+        if let endHead = html.range(of: "</head>", options: [.caseInsensitive]) {
+            return String(html[..<endHead.upperBound])
+        }
+        if html.count > headScanLimit {
+            return String(html.prefix(headScanLimit))
+        }
+        return html
+    }
+
     private static func linkTags(in html: String) -> [String] {
-        matches(pattern: "<link\\b[^>]*>", in: html)
-    }
-
-    private static func attribute(_ name: String, in tag: String) -> String? {
-        if let value = firstGroup(pattern: "\\b\(name)\\s*=\\s*\"([^\"]*)\"", in: tag) { return value }
-        return firstGroup(pattern: "\\b\(name)\\s*=\\s*'([^']*)'", in: tag)
-    }
-
-    private static func matches(pattern: String, in text: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.matches(in: text, range: range).compactMap {
-            Range($0.range, in: text).map { String(text[$0]) }
+        let range = NSRange(html.startIndex..., in: html)
+        return linkTagRegex.matches(in: html, range: range).compactMap {
+            Range($0.range, in: html).map { String(html[$0]) }
         }
     }
 
-    private static func firstGroup(pattern: String, in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+    private static func attribute(
+        double: NSRegularExpression, single: NSRegularExpression, in tag: String
+    ) -> String? {
+        firstGroup(using: double, in: tag) ?? firstGroup(using: single, in: tag)
+    }
+
+    private static func firstGroup(using regex: NSRegularExpression, in text: String) -> String? {
         let range = NSRange(text.startIndex..., in: text)
         guard let match = regex.firstMatch(in: text, range: range), match.numberOfRanges > 1,
               let group = Range(match.range(at: 1), in: text) else { return nil }
