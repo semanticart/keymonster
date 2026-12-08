@@ -1,6 +1,25 @@
 import SwiftUI
 import AppKit
 
+enum ScriptDropFilter {
+    static func acceptedPaths(
+        from urls: [URL],
+        isOrdinaryDirectory: (String) -> Bool = ScriptInvocation.isOrdinaryDirectory(atPath:)
+    ) -> [String] {
+        urls.compactMap { url in
+            guard url.isFileURL, !isOrdinaryDirectory(url.path) else { return nil }
+            return url.path
+        }
+    }
+
+    static func firstAcceptedPath(
+        from urls: [URL],
+        isOrdinaryDirectory: (String) -> Bool = ScriptInvocation.isOrdinaryDirectory(atPath:)
+    ) -> String? {
+        acceptedPaths(from: urls, isOrdinaryDirectory: isOrdinaryDirectory).first
+    }
+}
+
 /// The Scripts tab's form content: the shortcut→script-file rows, and the
 /// notice + Open Log button shown after a script fails.
 struct ScriptShortcutsSection: View {
@@ -46,7 +65,7 @@ private struct AddScriptButton: View {
             Label("Add Script", systemImage: "plus")
         }
         .dropDestination(for: URL.self) { urls, _ in
-            let dropped = urls.filter(\.isFileURL).map { ScriptShortcut(path: $0.path) }
+            let dropped = ScriptDropFilter.acceptedPaths(from: urls).map { ScriptShortcut(path: $0) }
             guard !dropped.isEmpty else { return false }
             onAdd(dropped)
             return true
@@ -115,8 +134,8 @@ private struct ScriptShortcutRow: View {
         }
         .padding(.vertical, 4)
         .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first(where: \.isFileURL) else { return false }
-            entry.path = url.path
+            guard let path = ScriptDropFilter.firstAcceptedPath(from: urls) else { return false }
+            entry.path = path
             return true
         } isTargeted: { isDropTargeted = $0 }
         .dropHighlight(when: isDropTargeted)

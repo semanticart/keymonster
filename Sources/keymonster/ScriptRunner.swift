@@ -43,12 +43,21 @@ struct ScriptInvocation: Equatable, Sendable {
     static func make(path: String, isExecutable: Bool) -> ScriptInvocation {
         let ext = (path as NSString).pathExtension.lowercased()
         if appleScriptExtensions.contains(ext) {
-            return ScriptInvocation(executablePath: "/usr/bin/osascript", arguments: [path])
+            return ScriptInvocation(executablePath: "/usr/bin/osascript", arguments: ["--", path])
         }
         if isExecutable {
             return ScriptInvocation(executablePath: path, arguments: [])
         }
-        return ScriptInvocation(executablePath: "/bin/zsh", arguments: ["-l", path])
+        return ScriptInvocation(executablePath: "/bin/zsh", arguments: ["-l", "--", path])
+    }
+
+    static func isOrdinaryDirectory(atPath path: String) -> Bool {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+            return false
+        }
+        let ext = (path as NSString).pathExtension.lowercased()
+        return ext != "scptd"
     }
 }
 
@@ -85,6 +94,13 @@ struct ScriptRunner {
         let baseEnvironment = baseEnvironment
 
         DispatchQueue.global(qos: .userInitiated).async {
+            guard !ScriptInvocation.isOrdinaryDirectory(atPath: path) else {
+                let message = "path is a directory, not a script file"
+                log.error("script \(name, privacy: .public) \(message, privacy: .public)")
+                report(name, message)
+                completion?(nil)
+                return
+            }
             let invocation = ScriptInvocation.make(
                 path: path,
                 isExecutable: FileManager.default.isExecutableFile(atPath: path)

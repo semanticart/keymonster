@@ -14,8 +14,9 @@ private let log = Logger(subsystem: "keymonster", category: "grid")
 /// any non-grid keystroke dismisses.
 @MainActor
 final class GridModeController {
-    private let overlay = GridOverlay()
-    private let keyInput = HintKeyPanel()
+    private let deps: Dependencies
+    private var overlay: any GridOverlayPresenting { deps.overlay }
+    private var keyInput: any HintKeyCapturing { deps.keyInput }
 
     /// The whole window, in AX coordinates; the base the hint grid covers.
     private var windowFrame: CGRect = .zero
@@ -29,7 +30,8 @@ final class GridModeController {
 
     var isActive: Bool { !regions.isEmpty }
 
-    init() {
+    init(dependencies: Dependencies = Dependencies()) {
+        self.deps = dependencies
         keyInput.classifier.acceptsEnter = true
         keyInput.classifier.extraCharacters = Set(GridDivision.rows.joined().filter { !$0.isLetter })
             .union(GridDivision.shiftedAliases.keys)
@@ -46,15 +48,15 @@ final class GridModeController {
     }
 
     private func activate() {
-        guard Paster.isTrusted else { Paster.requestAccess(); return }
-        guard let windowFrame = AXHintTargetFinder.focusedWindowFrame(), !windowFrame.isEmpty else {
+        guard deps.isTrusted() else { deps.requestAccess(); return }
+        guard let windowFrame = deps.focusedWindowFrame(), !windowFrame.isEmpty else {
             log.info("no focused window for grid mode")
-            NSSound.beep()
+            deps.beep()
             return
         }
         guard keyInput.start() else {
             log.error("could not take key focus for grid input")
-            NSSound.beep()
+            deps.beep()
             return
         }
 
@@ -104,7 +106,7 @@ final class GridModeController {
             hintSelection = selection
             overlay.showHints(cells: hintCells, typed: selection.typed)
         case .rejected:
-            NSSound.beep()
+            deps.beep()
         }
     }
 
@@ -112,7 +114,7 @@ final class GridModeController {
     /// shrink limit is reached, click it.
     private func zoomOrClick(current: CGRect, letter: Character, shifted: Bool) {
         guard let cell = GridDivision.cell(of: current, for: letter) else {
-            NSSound.beep()
+            deps.beep()
             return
         }
         if regions.count <= GridDivision.maxShrinks {
@@ -134,7 +136,7 @@ final class GridModeController {
             // The loupe magnifies a screenshot; without Screen Recording there
             // is nothing meaningful to show, so drop the mode and let the
             // prompt (or Settings alert) take over.
-            guard WindowCapture.ensureAccess() else {
+            guard deps.ensureScreenAccess() else {
                 dismiss()
                 return
             }
@@ -162,7 +164,7 @@ final class GridModeController {
 
     private func click(at point: CGPoint, shifted: Bool) {
         dismiss()
-        MouseClicker.clickOnceOverlaySettles(at: point, button: shifted ? .right : .left)
+        deps.click(point, shifted ? .right : .left)
     }
 
     func dismiss() {
@@ -171,5 +173,23 @@ final class GridModeController {
         regions = []
         hintCells = []
         hintSelection = nil
+    }
+}
+
+extension GridModeController {
+    @MainActor
+    struct Dependencies {
+        var overlay: any GridOverlayPresenting = GridOverlay()
+        var keyInput: any HintKeyCapturing = HintKeyPanel()
+        var isTrusted: @MainActor () -> Bool = { Paster.isTrusted }
+        var requestAccess: @MainActor () -> Void = { Paster.requestAccess() }
+        var ensureScreenAccess: @MainActor () -> Bool = { WindowCapture.ensureAccess() }
+        var focusedWindowFrame: @MainActor () -> CGRect? = {
+            AXHintTargetFinder.focusedWindowFrame()
+        }
+        var beep: @MainActor () -> Void = { NSSound.beep() }
+        var click: @MainActor (CGPoint, MouseClicker.Button) -> Void = {
+            MouseClicker.clickOnceOverlaySettles(at: $0, button: $1)
+        }
     }
 }

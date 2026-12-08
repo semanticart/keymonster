@@ -258,12 +258,12 @@ release:
 		{ echo "VERSION must look like x.y.z (got '$(VERSION)')"; exit 1; }
 	@! git rev-parse -q --verify "refs/tags/v$(VERSION)" >/dev/null || \
 		{ echo "tag v$(VERSION) already exists"; exit 1; }
-	@git diff --quiet Resources/Info.plist || \
-		{ echo "Resources/Info.plist already has uncommitted changes; commit or revert them first"; exit 1; }
+	@git diff --quiet Resources/Info.plist && git diff --cached --quiet Resources/Info.plist || \
+		{ echo "Resources/Info.plist already has uncommitted or staged changes; commit or revert them first"; exit 1; }
 	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" Resources/Info.plist
 	git commit -m "Release $(VERSION)" Resources/Info.plist
 	git tag "v$(VERSION)"
-	git push origin main "v$(VERSION)"
+	git push --atomic origin main "v$(VERSION)"
 	@echo "Tagged v$(VERSION) — the Release workflow builds and publishes it from here."
 
 # Build a release app bundle and install it to /Applications, replacing any

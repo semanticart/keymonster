@@ -1,6 +1,29 @@
 import AppKit
 import ImageIO
 
+struct FaviconCacheLimits: Sendable {
+    var maxMemoryImages: Int = 256
+    var maxDiskFiles: Int = 512
+    var maxDiskBytes: Int = 16 * 1024 * 1024
+    var negativeCacheTTL: TimeInterval = 600
+}
+
+private final class FaviconRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let url = request.url, FaviconURLPolicy.isPublicFetchableURL(url) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
+    }
+}
+
 /// Fetches and disk-caches favicons for bookmarked sites, keyed by host.
 /// Tries each host's own `/favicon.ico` first; if that's missing or invalid,
 /// falls back to fetching the homepage and following the `<link rel="icon">`
@@ -9,10 +32,20 @@ import ImageIO
 /// often on a different host/CDN. No third-party favicon-resolution service
 /// either way, so coverage is still best-effort: a site with neither has no
 /// cached favicon, and its row falls back to a generic glyph. Disk cache is
-/// kept indefinitely; negative results are cached for `negativeCacheTTL`.
+/// bounded by file count and total byte size (oldest-modified evicted first);
+/// negative results are cached for `negativeCacheTTL`.
 @MainActor
 final class FaviconStore: ObservableObject {
     static let shared = FaviconStore()
+
+    private static let maxResponseBytes = 2 * 1024 * 1024
+    nonisolated private static let redirectGuard = FaviconRedirectGuard()
+    nonisolated private static let fetchSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 12
+        return URLSession(configuration: config, delegate: redirectGuard, delegateQueue: nil)
+    }()
 
     /// Decoded favicons, keyed by lowercased host.
     @Published private(set) var images: [String: NSImage] = [:]
@@ -21,7 +54,7 @@ final class FaviconStore: ObservableObject {
     private var cache: LRUCache<String, NSImage>
     private var failedAt: [String: Date] = [:]
     private let cacheDirectory: URL
-    private let negativeCacheTTL: TimeInterval
+    private let limits: FaviconCacheLimits
     private let now: @MainActor () -> Date
     /// The network edge, injectable for tests. Returns nil on any failure
     /// (offline, 404, non-2xx) rather than throwing — a missing favicon isn't
@@ -30,16 +63,33 @@ final class FaviconStore: ObservableObject {
 
     init(
         cacheDirectory: URL = FaviconStore.defaultCacheDirectory(),
+        limits: FaviconCacheLimits = FaviconCacheLimits(),
+        fetchData: @escaping @MainActor (URL) async -> Data? = FaviconStore.defaultFetch,
+        now: @escaping @MainActor () -> Date = Date.init
+    ) {
+        self.cacheDirectory = cacheDirectory
+        self.limits = limits
+        self.cache = LRUCache(capacity: max(1, limits.maxMemoryImages))
+        self.fetchData = fetchData
+        self.now = now
+    }
+
+    convenience init(
+        cacheDirectory: URL = FaviconStore.defaultCacheDirectory(),
         maxCachedImages: Int = 256,
         negativeCacheTTL: TimeInterval = 600,
         fetchData: @escaping @MainActor (URL) async -> Data? = FaviconStore.defaultFetch,
         now: @escaping @MainActor () -> Date = Date.init
     ) {
-        self.cacheDirectory = cacheDirectory
-        self.cache = LRUCache(capacity: max(1, maxCachedImages))
-        self.negativeCacheTTL = negativeCacheTTL
-        self.fetchData = fetchData
-        self.now = now
+        self.init(
+            cacheDirectory: cacheDirectory,
+            limits: FaviconCacheLimits(
+                maxMemoryImages: maxCachedImages,
+                negativeCacheTTL: negativeCacheTTL
+            ),
+            fetchData: fetchData,
+            now: now
+        )
     }
 
     static func defaultCacheDirectory() -> URL {
@@ -50,16 +100,37 @@ final class FaviconStore: ObservableObject {
     }
 
     private static func defaultFetch(_ url: URL) async -> Data? {
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
-              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        guard FaviconURLPolicy.isPublicFetchableURL(url) else { return nil }
+        guard let (bytes, response) = try? await fetchSession.bytes(from: url),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              http.expectedContentLength <= Int64(maxResponseBytes) else {
             return nil
         }
-        return data
+        var data = Data()
+        if http.expectedContentLength > 0 {
+            data.reserveCapacity(Int(http.expectedContentLength))
+        }
+        do {
+            for try await byte in bytes {
+                guard data.count < maxResponseBytes else { return nil }
+                data.append(byte)
+            }
+            return data
+        } catch {
+            return nil
+        }
     }
 
-    /// The host a bookmark's favicon is keyed by, or nil for an unparseable url.
+    /// The host a bookmark's favicon is keyed by, or nil for non-public / unparseable urls.
     static func host(of urlString: String) -> String? {
-        URL(string: urlString)?.host?.lowercased()
+        guard let url = URL(string: urlString),
+              FaviconURLPolicy.isAllowedScheme(url),
+              let host = url.host?.lowercased(),
+              FaviconURLPolicy.isPublicHost(host) else {
+            return nil
+        }
+        return host
     }
 
     /// Loads the favicon for `urlString`'s host — from memory, then disk,
@@ -75,7 +146,7 @@ final class FaviconStore: ObservableObject {
         guard !inFlight.contains(host) else { return }
         let current = now()
         pruneExpiredFailures(before: current)
-        if let failed = failedAt[host], current.timeIntervalSince(failed) < negativeCacheTTL {
+        if let failed = failedAt[host], current.timeIntervalSince(failed) < limits.negativeCacheTTL {
             return
         }
         inFlight.insert(host)
@@ -96,13 +167,14 @@ final class FaviconStore: ObservableObject {
         }
         guard !Task.isCancelled else { return }
         store(fetched.image, for: host)
+        let cacheLimits = limits
         await Task.detached(priority: .utility) {
-            Self.saveToDisk(data: fetched.data, at: file)
+            Self.saveToDisk(data: fetched.data, at: file, limits: cacheLimits)
         }.value
     }
 
     private func pruneExpiredFailures(before date: Date) {
-        failedAt = failedAt.filter { date.timeIntervalSince($0.value) < negativeCacheTTL }
+        failedAt = failedAt.filter { date.timeIntervalSince($0.value) < limits.negativeCacheTTL }
     }
 
     private func store(_ image: NSImage, for host: String) {
@@ -137,7 +209,9 @@ final class FaviconStore: ObservableObject {
     }
 
     private func cacheFile(for host: String) -> URL {
-        cacheDirectory.appendingPathComponent(host).appendingPathExtension("ico")
+        cacheDirectory
+            .appendingPathComponent(FaviconURLPolicy.cacheFilename(for: host))
+            .appendingPathExtension("ico")
     }
 
     private static func loadImageFromDisk(at file: URL) async -> NSImage? {
@@ -152,10 +226,8 @@ final class FaviconStore: ObservableObject {
         let cgImage: CGImage? = await Task.detached(priority: .utility) {
             downsampleCGImage(data: data, maxPixelSize: 32)
         }.value
-        if let cgImage {
-            return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-        }
-        return NSImage(data: data)
+        guard let cgImage else { return nil }
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 
     nonisolated private static func downsampleCGImage(data: Data, maxPixelSize: Int) -> CGImage? {
@@ -171,10 +243,37 @@ final class FaviconStore: ObservableObject {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
     }
 
-    nonisolated private static func saveToDisk(data: Data, at file: URL) {
-        try? FileManager.default.createDirectory(
-            at: file.deletingLastPathComponent(), withIntermediateDirectories: true
-        )
-        try? data.write(to: file)
+    nonisolated private static func saveToDisk(data: Data, at file: URL, limits: FaviconCacheLimits) {
+        let directory = file.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: file, options: [.atomic])
+        pruneDiskCache(in: directory, maxFiles: limits.maxDiskFiles, maxBytes: limits.maxDiskBytes)
+    }
+
+    nonisolated private static func pruneDiskCache(in directory: URL, maxFiles: Int, maxBytes: Int) {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]
+        ) else { return }
+        struct Entry { let url: URL; let size: Int; let modified: Date }
+        var entries: [Entry] = []
+        var totalBytes = 0
+        for url in urls {
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isRegularFile == true else { continue }
+            let size = values.fileSize ?? 0
+            let modified = values.contentModificationDate ?? .distantPast
+            entries.append(Entry(url: url, size: size, modified: modified))
+            totalBytes += size
+        }
+        guard entries.count > maxFiles || totalBytes > maxBytes else { return }
+        entries.sort { $0.modified < $1.modified }
+        var remaining = entries.count
+        for entry in entries {
+            guard remaining > maxFiles || totalBytes > maxBytes else { break }
+            try? FileManager.default.removeItem(at: entry.url)
+            remaining -= 1
+            totalBytes -= entry.size
+        }
     }
 }

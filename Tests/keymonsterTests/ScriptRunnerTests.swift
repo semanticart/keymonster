@@ -6,7 +6,7 @@ final class ScriptInvocationTests: XCTestCase {
         for path in ["/tmp/a.scpt", "/tmp/a.scptd", "/tmp/a.applescript", "/tmp/a.AppleScript"] {
             let invocation = ScriptInvocation.make(path: path, isExecutable: true)
             XCTAssertEqual(invocation.executablePath, "/usr/bin/osascript", path)
-            XCTAssertEqual(invocation.arguments, [path], path)
+            XCTAssertEqual(invocation.arguments, ["--", path], path)
         }
     }
 
@@ -21,7 +21,7 @@ final class ScriptInvocationTests: XCTestCase {
         let invocation = ScriptInvocation.make(path: "/tmp/thing.sh", isExecutable: false)
 
         XCTAssertEqual(invocation.executablePath, "/bin/zsh")
-        XCTAssertEqual(invocation.arguments, ["-l", "/tmp/thing.sh"])
+        XCTAssertEqual(invocation.arguments, ["-l", "--", "/tmp/thing.sh"])
     }
 }
 
@@ -39,6 +39,13 @@ final class ScriptRunnerTests: XCTestCase {
         try FileManager.default.removeItem(at: scriptDir)
         scriptDir = nil
         try super.tearDownWithError()
+    }
+
+    private func makeRunner() -> ScriptRunner {
+        var runner = ScriptRunner()
+        runner.baseEnvironment = { ["PATH": "/usr/bin:/bin"] }
+        runner.reportFailure = { _, _ in }
+        return runner
     }
 
     private func writeScript(_ name: String, _ contents: String, executable: Bool = false) throws -> String {
@@ -67,14 +74,14 @@ final class ScriptRunnerTests: XCTestCase {
     func testNonExecutableScriptRunsInShellAndReportsExitStatus() throws {
         let path = try writeScript("plain.sh", "exit 3")
 
-        XCTAssertEqual(runAndWait(ScriptRunner(), ScriptShortcut(path: path)), 3)
+        XCTAssertEqual(runAndWait(makeRunner(), ScriptShortcut(path: path)), 3)
     }
 
     func testExecutableScriptRunsViaItsShebang() throws {
         let marker = scriptDir.appendingPathComponent("marker")
         let path = try writeScript("tool", "#!/bin/sh\ntouch '\(marker.path)'\n", executable: true)
 
-        XCTAssertEqual(runAndWait(ScriptRunner(), ScriptShortcut(path: path)), 0)
+        XCTAssertEqual(runAndWait(makeRunner(), ScriptShortcut(path: path)), 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
     }
 
@@ -83,7 +90,7 @@ final class ScriptRunnerTests: XCTestCase {
         let path = try writeScript("args.sh", "printf '%s|%s' \"$1\" \"$KEYMONSTER_LINE\" > '\(out.path)'")
 
         let status = runAndWait(
-            ScriptRunner(), ScriptShortcut(path: path),
+            makeRunner(), ScriptShortcut(path: path),
             arguments: ["/a path/with space.txt"], environment: ["KEYMONSTER_LINE": "42"]
         )
 
@@ -94,7 +101,7 @@ final class ScriptRunnerTests: XCTestCase {
     func testExecutableScriptStartsFromTheBaseEnvironment() throws {
         let out = scriptDir.appendingPathComponent("out")
         let path = try writeScript("env.sh", "#!/bin/sh\nprintf '%s' \"$PATH\" > '\(out.path)'\n", executable: true)
-        var runner = ScriptRunner()
+        var runner = makeRunner()
         runner.baseEnvironment = { ["PATH": "/opt/test/bin"] }
 
         XCTAssertEqual(runAndWait(runner, ScriptShortcut(path: path)), 0)
@@ -104,7 +111,7 @@ final class ScriptRunnerTests: XCTestCase {
     func testTildeInPathIsExpanded() throws {
         // zsh reports a missing file as status 127; reaching that (rather than a
         // launch failure) proves the tilde path was expanded and handed to zsh.
-        let status = runAndWait(ScriptRunner(), ScriptShortcut(path: "~/keymonster-no-such-script"))
+        let status = runAndWait(makeRunner(), ScriptShortcut(path: "~/keymonster-no-such-script"))
 
         XCTAssertEqual(status, 127)
     }
@@ -112,7 +119,7 @@ final class ScriptRunnerTests: XCTestCase {
     func testFailureIsReportedWithStderr() throws {
         let path = try writeScript("broken.sh", "echo boom >&2\nexit 9")
         let reported = Box<(String, String)?>(nil)
-        var runner = ScriptRunner()
+        var runner = makeRunner()
         runner.reportFailure = { script, detail in
             reported.value = (script, detail)
         }
@@ -125,7 +132,7 @@ final class ScriptRunnerTests: XCTestCase {
     func testSuccessReportsNoFailure() throws {
         let path = try writeScript("fine.sh", "exit 0")
         let reported = Box<Bool>(false)
-        var runner = ScriptRunner()
+        var runner = makeRunner()
         runner.reportFailure = { _, _ in reported.value = true }
 
         XCTAssertEqual(runAndWait(runner, ScriptShortcut(path: path)), 0)
@@ -133,7 +140,45 @@ final class ScriptRunnerTests: XCTestCase {
     }
 
     func testEmptyPathNeverLaunches() {
-        XCTAssertNil(runAndWait(ScriptRunner(), ScriptShortcut(path: "   \n")))
+        XCTAssertNil(runAndWait(makeRunner(), ScriptShortcut(path: "   \n")))
+    }
+
+    func testLeadingDashFilenameIsHandledSafelyByShell() throws {
+        let out = scriptDir.appendingPathComponent("dashed-out")
+        let path = try writeScript("-dashed.sh", "printf 'ok' > '\(out.path)'")
+
+        XCTAssertEqual(runAndWait(makeRunner(), ScriptShortcut(path: path)), 0)
+        XCTAssertEqual(try String(contentsOf: out, encoding: .utf8), "ok")
+    }
+
+    func testOrdinaryDirectoryIsRejectedWithoutLaunching() throws {
+        let subdir = scriptDir.appendingPathComponent("folder")
+        try FileManager.default.createDirectory(at: subdir, withIntermediateDirectories: true)
+        let reported = Box<Bool>(false)
+        var runner = makeRunner()
+        runner.reportFailure = { _, _ in reported.value = true }
+
+        XCTAssertNil(runAndWait(runner, ScriptShortcut(path: subdir.path)))
+        XCTAssertTrue(reported.value)
+    }
+
+    func testDropFilterRejectsFoldersAndAllowsFilesAndScptdBundles() throws {
+        let folder = scriptDir.appendingPathComponent("folder")
+        let bundle = scriptDir.appendingPathComponent("Action.scptd")
+        let script = scriptDir.appendingPathComponent("run.sh")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try "exit 0".write(to: script, atomically: true, encoding: .utf8)
+
+        let urls = [
+            URL(string: "https://example.com/script.sh")!,
+            folder,
+            bundle,
+            script
+        ]
+        XCTAssertEqual(ScriptDropFilter.acceptedPaths(from: urls), [bundle.path, script.path])
+        XCTAssertEqual(ScriptDropFilter.firstAcceptedPath(from: [folder, bundle]), bundle.path)
+        XCTAssertNil(ScriptDropFilter.firstAcceptedPath(from: [folder]))
     }
 }
 

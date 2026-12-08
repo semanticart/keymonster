@@ -67,4 +67,43 @@ final class FaviconLinkParserTests: XCTestCase {
         let html = #"<link rel="stylesheet" href="/style.css">"#
         XCTAssertNil(FaviconLinkParser.iconURL(in: html, pageURL: pageURL))
     }
+
+    func testIgnoresLinkTagsPastHeadScanLimit() {
+        let padding = String(repeating: " ", count: 70_000)
+        let html = "<head>\(padding)<link rel=\"icon\" href=\"/late.png\"></head>"
+        XCTAssertNil(FaviconLinkParser.iconURL(in: html, pageURL: pageURL))
+    }
+
+    func testRejectsDisallowedSchemesAndPrivateIconHosts() {
+        let html = """
+        <link rel="icon" href="file:///etc/passwd">
+        <link rel="icon" href="javascript:alert(1)">
+        <link rel="icon" href="http://127.0.0.1/icon.ico">
+        <link rel="icon" href="http://169.254.169.254/latest/meta-data/">
+        <link rel="icon" href="https://localhost/icon.png">
+        <link rel="icon" href="https://printer.local/icon.png">
+        <link rel="icon" href="http://[::1]/icon.png">
+        <link rel="apple-touch-icon" href="https://cdn.example.com/safe.png">
+        """
+        XCTAssertEqual(
+            FaviconLinkParser.iconURL(in: html, pageURL: pageURL),
+            URL(string: "https://cdn.example.com/safe.png")
+        )
+    }
+
+    func testCacheFilenamePreservesSafeHostsAndSanitizesUnsafeOnes() {
+        XCTAssertEqual(FaviconURLPolicy.cacheFilename(for: "Example.COM"), "example.com")
+        let traversal = FaviconURLPolicy.cacheFilename(for: "../etc/passwd")
+        XCTAssertFalse(traversal.contains("/"))
+        XCTAssertFalse(traversal.contains(".."))
+        XCTAssertFalse(traversal.hasPrefix("."))
+        XCTAssertEqual(
+            FaviconURLPolicy.cacheFilename(for: "a/b"),
+            FaviconURLPolicy.cacheFilename(for: "a/b")
+        )
+        XCTAssertNotEqual(
+            FaviconURLPolicy.cacheFilename(for: "a/b"),
+            FaviconURLPolicy.cacheFilename(for: "a_b")
+        )
+    }
 }

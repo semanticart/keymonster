@@ -57,8 +57,9 @@ final class TextJumpController {
         }
     }
 
-    private let overlay = HintOverlay()
-    private let keyInput = HintKeyPanel()
+    private let deps: Dependencies
+    private var overlay: any HintOverlayPresenting { deps.overlay }
+    private var keyInput: any HintKeyCapturing { deps.keyInput }
     private var phase: Phase = .inactive
 
     var isActive: Bool {
@@ -66,7 +67,8 @@ final class TextJumpController {
         return true
     }
 
-    init() {
+    init(dependencies: Dependencies = Dependencies()) {
+        self.deps = dependencies
         // The target character can be anything typed — a digit, punctuation, or
         // a space — not just a hint letter, so take keystrokes raw.
         keyInput.classifier.reportsRawCharacters = true
@@ -83,20 +85,20 @@ final class TextJumpController {
     }
 
     private func activate() {
-        guard Paster.isTrusted else { Paster.requestAccess(); return }
-        guard let focus = AXFocusedText.focused() else {
+        guard deps.isTrusted() else { deps.requestAccess(); return }
+        guard let focus = deps.focusedText() else {
             log.info("no focused text field to jump in")
-            NSSound.beep()
+            deps.beep()
             return
         }
-        guard let windowFrame = AXHintTargetFinder.focusedWindowFrame(), !windowFrame.isEmpty else {
+        guard let windowFrame = deps.focusedWindowFrame(), !windowFrame.isEmpty else {
             log.info("no focused window for text jump")
-            NSSound.beep()
+            deps.beep()
             return
         }
         guard keyInput.start() else {
             log.error("could not take key focus for text jump input")
-            NSSound.beep()
+            deps.beep()
             return
         }
         log.debug("text jump armed over the focused field")
@@ -167,7 +169,7 @@ final class TextJumpController {
             // Zoom magnifies a screenshot; without Screen Recording there is
             // nothing meaningful to show, so drop the mode and let the prompt
             // (or Settings alert) take over.
-            guard WindowCapture.ensureAccess() else {
+            guard deps.ensureScreenAccess() else {
                 dismiss()
                 return
             }
@@ -178,12 +180,10 @@ final class TextJumpController {
     }
 
     private func showLabels(for character: Character, field: Field) {
-        let occurrences = AXFocusedText.occurrences(
-            of: character, in: field.value, element: field.element, within: field.windowFrame
-        )
+        let occurrences = deps.occurrences(character, field.value, field.element, field.windowFrame)
         switch Self.outcome(for: occurrences) {
         case .noMatch:
-            NSSound.beep()
+            deps.beep()
             return
         case .jump(let caret):
             placeCursor(to: caret, element: field.element)
@@ -198,7 +198,7 @@ final class TextJumpController {
         let labels = LabelSession(
             anchors: occurrences.map(\.rect),
             windowFrame: field.windowFrame,
-            screenBounds: HintScreens.bounds(around: field.windowFrame),
+            screenBounds: deps.screenBounds(field.windowFrame),
             badgeSize: BadgeMetrics.size(forLabelLength:),
             alignment: .centered
         )
@@ -219,7 +219,7 @@ final class TextJumpController {
 
     private func placeCursor(to caret: TextCaret, element: AXUIElement) {
         dismiss()
-        AXFocusedText.setCursor(element, to: caret)
+        deps.setCursor(element, caret)
     }
 
     func dismiss() {
@@ -227,5 +227,28 @@ final class TextJumpController {
         keyInput.classifier.reportsRawCharacters = true
         overlay.hide()
         phase = .inactive
+    }
+}
+
+extension TextJumpController {
+    @MainActor
+    struct Dependencies {
+        var overlay: any HintOverlayPresenting = HintOverlay()
+        var keyInput: any HintKeyCapturing = HintKeyPanel()
+        var isTrusted: @MainActor () -> Bool = { Paster.isTrusted }
+        var requestAccess: @MainActor () -> Void = { Paster.requestAccess() }
+        var ensureScreenAccess: @MainActor () -> Bool = { WindowCapture.ensureAccess() }
+        var focusedText: @MainActor () -> AXFocusedText.Focus? = { AXFocusedText.focused() }
+        var focusedWindowFrame: @MainActor () -> CGRect? = {
+            AXHintTargetFinder.focusedWindowFrame()
+        }
+        var occurrences: @MainActor (Character, String, AXUIElement, CGRect) -> [TextOccurrence] = {
+            AXFocusedText.occurrences(of: $0, in: $1, element: $2, within: $3)
+        }
+        var setCursor: @MainActor (AXUIElement, TextCaret) -> Void = {
+            AXFocusedText.setCursor($0, to: $1)
+        }
+        var screenBounds: @MainActor (CGRect) -> CGRect = { HintScreens.bounds(around: $0) }
+        var beep: @MainActor () -> Void = { NSSound.beep() }
     }
 }

@@ -80,16 +80,6 @@ final class HistoryViewModel: ObservableObject {
         selectedID = FinderSelection.moved(selectedID: selectedID, in: filteredItems, by: delta)
     }
 
-    /// Copy the highlighted item to the pasteboard. Returns whether anything was
-    /// activated, so the caller knows whether to dismiss the panel.
-    @discardableResult
-    func activateSelection() -> Bool {
-        guard let id = selectedID,
-              let item = filteredItems.first(where: { $0.id == id }) else { return false }
-        copyToPasteboard(item, history: history)
-        return true
-    }
-
     /// Scroll the right-panel detail view by `delta` points (positive = down).
     func scrollDetail(by delta: CGFloat) {
         guard let scrollView = detailScrollView else { return }

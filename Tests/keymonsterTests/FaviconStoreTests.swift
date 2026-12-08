@@ -218,4 +218,63 @@ final class FaviconStoreTests: XCTestCase {
         XCTAssertNotNil(store.images["two.example"])
         XCTAssertNotNil(store.images["three.example"])
     }
+
+    func testHostRejectsDisallowedSchemesAndPrivateHosts() {
+        XCTAssertNil(FaviconStore.host(of: "file:///Users/test/a.html"))
+        XCTAssertNil(FaviconStore.host(of: "ftp://example.com/a"))
+        XCTAssertNil(FaviconStore.host(of: "http://localhost:8080"))
+        XCTAssertNil(FaviconStore.host(of: "http://127.0.0.1/foo"))
+        XCTAssertNil(FaviconStore.host(of: "http://169.254.169.254/latest"))
+        XCTAssertNil(FaviconStore.host(of: "http://10.0.0.1/admin"))
+        XCTAssertNil(FaviconStore.host(of: "http://[::1]/"))
+        XCTAssertNil(FaviconStore.host(of: "https://printer.local/"))
+        XCTAssertNil(FaviconStore.host(of: "https://metadata.internal/"))
+        XCTAssertEqual(FaviconStore.host(of: "https://Example.COM/page"), "example.com")
+        XCTAssertEqual(FaviconStore.host(of: "https://93.184.216.34/page"), "93.184.216.34")
+    }
+
+    func testPrivateHostDoesNotTriggerFetch() async {
+        var fetches = 0
+        let store = FaviconStore(cacheDirectory: directory) { _ in
+            fetches += 1
+            return Self.onePixelPNG
+        }
+        await store.request(for: "http://127.0.0.1/secret")
+        await store.request(for: "https://router.local/")
+        XCTAssertEqual(fetches, 0)
+    }
+
+    func testPrunesOldestDiskCacheFilesWhenExceedingMaxDiskFiles() async throws {
+        let store = FaviconStore(
+            cacheDirectory: directory,
+            limits: FaviconCacheLimits(maxMemoryImages: 16, maxDiskFiles: 2, maxDiskBytes: 16 * 1024 * 1024),
+            fetchData: { url in
+                url.lastPathComponent == "favicon.ico" ? Self.onePixelPNG : nil
+            }
+        )
+
+        await store.request(for: "https://oldest.example")
+        let oldestFile = directory.appendingPathComponent("oldest.example.ico")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 100)],
+            ofItemAtPath: oldestFile.path
+        )
+
+        await store.request(for: "https://middle.example")
+        let middleFile = directory.appendingPathComponent("middle.example.ico")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 200)],
+            ofItemAtPath: middleFile.path
+        )
+
+        await store.request(for: "https://newest.example")
+
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(files.count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldestFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: middleFile.path))
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: directory.appendingPathComponent("newest.example.ico").path)
+        )
+    }
 }

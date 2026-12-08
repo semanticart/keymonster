@@ -33,9 +33,10 @@ final class ScrollModeController {
         case scrolling(Session, index: Int)
     }
 
-    private let overlay = HintOverlay()
-    private let keyInput = HintKeyPanel()
-    private let scroller = SmoothScroller()
+    private let deps: Dependencies
+    private var overlay: any HintOverlayPresenting { deps.overlay }
+    private var keyInput: any HintKeyCapturing { deps.keyInput }
+    private var scroller: any SmoothScrolling { deps.scroller }
     private var phase: Phase = .inactive
     private var scanTask: Task<Void, Never>?
     private var activationGeneration = 0
@@ -48,10 +49,8 @@ final class ScrollModeController {
         return true
     }
 
-    private let settings: AppSettings
-
-    init(settings: AppSettings = .shared) {
-        self.settings = settings
+    init(dependencies: Dependencies = Dependencies()) {
+        self.deps = dependencies
         // `!` remembers the site; the classifier must let it through.
         keyInput.classifier.extraCharacters = ["!"]
         keyInput.handler = { [weak self] key in self?.handle(key) }
@@ -67,18 +66,19 @@ final class ScrollModeController {
     }
 
     private func activate() {
-        guard Paster.isTrusted else { Paster.requestAccess(); return }
+        guard deps.isTrusted() else { deps.requestAccess(); return }
         scanTask?.cancel()
         activationGeneration &+= 1
         let gen = activationGeneration
-        let frontmost = NSWorkspace.shared.frontmostApplication
+        let frontmost = deps.frontmostApp()
         let frontmostPID = frontmost?.processIdentifier
+        let scanAX = deps.scanAX
 
         scanTask = Task { @MainActor [weak self] in
-            guard let scan = await AXScrollPaneFinder.scanAsync() else {
+            guard let scan = await scanAX() else {
                 guard let self, !Task.isCancelled, self.activationGeneration == gen else { return }
                 self.scanTask = nil
-                NSSound.beep()
+                self.deps.beep()
                 return
             }
             guard let self, !Task.isCancelled, self.activationGeneration == gen else { return }
@@ -86,7 +86,7 @@ final class ScrollModeController {
             guard !Task.isCancelled, self.activationGeneration == gen else { return }
             self.scanTask = nil
             if let frontmostPID,
-               NSWorkspace.shared.frontmostApplication?.processIdentifier != frontmostPID {
+               self.deps.frontmostApp()?.processIdentifier != frontmostPID {
                 log.debug("scroll scan dropped: frontmost app changed")
                 return
             }
@@ -97,7 +97,7 @@ final class ScrollModeController {
     private func finishActivation(scan: AXScrollPaneFinder.Scan, all: [ScrollPane]) {
         let panes = ScrollDomainRule.resolve(
             panes: all, pageURL: scan.pageURL,
-            rules: settings.largestScrollDomains, windowFrame: scan.windowFrame
+            rules: deps.largestScrollDomains(), windowFrame: scan.windowFrame
         )
         let session = Session(
             panes: panes, windowFrame: scan.windowFrame, pageURL: scan.pageURL, allPanes: all,
@@ -106,7 +106,7 @@ final class ScrollModeController {
         switch ScrollActivation.forPaneCount(session.panes.count) {
         case .none:
             log.info("no scrollable panes in the frontmost window")
-            NSSound.beep()
+            deps.beep()
         case .scroll(let index):
             guard keyInput.start() else { return captureFailed() }
             startScrolling(session, index: index)
@@ -125,9 +125,9 @@ final class ScrollModeController {
         _ panes: [ScrollPane], windowFrame: CGRect, frontmost: NSRunningApplication?
     ) async -> [ScrollPane] {
         guard let app = frontmost,
-              app.bundleIdentifier == KittyRemote.bundleID,
+              deps.isKitty(app),
               panes.count == 1, let pane = panes.first,
-              let frames = await KittyTmuxScroll.framesAsync(in: app, textArea: pane.frame) else {
+              let frames = await deps.tmuxFrames(app, pane.frame) else {
             return panes
         }
         let usable = frames.filter {
@@ -145,7 +145,7 @@ final class ScrollModeController {
 
     private func captureFailed() {
         log.error("could not take key focus for scroll input")
-        NSSound.beep()
+        deps.beep()
     }
 
     private func startSelecting(_ session: Session) {
@@ -212,7 +212,7 @@ final class ScrollModeController {
                 phase = .selecting(session, selection)
                 overlay.update(typed: selection.typed)
             case .rejected:
-                NSSound.beep()
+                deps.beep()
             }
         }
     }
@@ -230,8 +230,8 @@ final class ScrollModeController {
         case .letter("!", _):
             rememberSite(session)
         case .letter(let letter, let shifted):
-            guard let pixels = ScrollWheel.pixels(for: letter, shifted: shifted) else {
-                NSSound.beep()
+            guard let pixels = deps.scrollPixels(letter, shifted) else {
+                deps.beep()
                 return
             }
             let rect = visibleRect(of: session.panes[index], in: session)
@@ -240,7 +240,7 @@ final class ScrollModeController {
                 return
             }
             scroller.scroll(pixels: pixels, at: CGPoint(x: rect.midX, y: rect.midY))
-            let now = Date()
+            let now = deps.now()
             if now.timeIntervalSince(lastOutlineRefresh) >= outlineRefreshInterval {
                 refreshOutline(session, index: index, now: now)
             }
@@ -252,13 +252,11 @@ final class ScrollModeController {
     private func rememberSite(_ session: Session) {
         guard let host = ScrollDomainRule.rule(for: session.pageURL),
               let biggest = ScrollDomainRule.largest(of: session.allPanes, in: session.windowFrame) else {
-            NSSound.beep()
+            deps.beep()
             return
         }
         scroller.cancel()
-        if !settings.largestScrollDomains.contains(host) {
-            settings.largestScrollDomains.append(host)
-        }
+        deps.addLargestScrollDomain(host)
         var narrowed = session
         narrowed.panes = [biggest]
         narrowed.ruleHost = host
@@ -272,7 +270,7 @@ final class ScrollModeController {
     private func refreshOutline(_ session: Session, index: Int, now: Date) {
         lastOutlineRefresh = now
         var session = session
-        guard let frame = AXScrollPaneFinder.currentFrame(of: session.panes[index]),
+        guard let frame = deps.currentPaneFrame(session.panes[index]),
               ScrollPaneFilter.isUsable(visible: frame.intersection(session.windowFrame)) else {
             dismiss()
             return
@@ -292,5 +290,44 @@ final class ScrollModeController {
         keyInput.stop()
         overlay.hide()
         phase = .inactive
+    }
+}
+
+extension ScrollModeController {
+    @MainActor
+    struct Dependencies {
+        var overlay: any HintOverlayPresenting = HintOverlay()
+        var keyInput: any HintKeyCapturing = HintKeyPanel()
+        var scroller: any SmoothScrolling = SmoothScroller()
+        var isTrusted: @MainActor () -> Bool = { Paster.isTrusted }
+        var requestAccess: @MainActor () -> Void = { Paster.requestAccess() }
+        var beep: @MainActor () -> Void = { NSSound.beep() }
+        var frontmostApp: @MainActor () -> NSRunningApplication? = {
+            NSWorkspace.shared.frontmostApplication
+        }
+        var isKitty: @MainActor (NSRunningApplication) -> Bool = {
+            $0.bundleIdentifier == KittyRemote.bundleID
+        }
+        var scanAX: @MainActor () async -> AXScrollPaneFinder.Scan? = {
+            await AXScrollPaneFinder.scanAsync()
+        }
+        var tmuxFrames: @MainActor (NSRunningApplication, CGRect) async -> [CGRect]? = {
+            await KittyTmuxScroll.framesAsync(in: $0, textArea: $1)
+        }
+        var currentPaneFrame: @MainActor (ScrollPane) -> CGRect? = {
+            AXScrollPaneFinder.currentFrame(of: $0)
+        }
+        var scrollPixels: @MainActor (Character, Bool) -> Int32? = {
+            ScrollWheel.pixels(for: $0, shifted: $1)
+        }
+        var largestScrollDomains: @MainActor () -> [String] = {
+            AppSettings.shared.largestScrollDomains
+        }
+        var addLargestScrollDomain: @MainActor (String) -> Void = { host in
+            if !AppSettings.shared.largestScrollDomains.contains(host) {
+                AppSettings.shared.largestScrollDomains.append(host)
+            }
+        }
+        var now: @MainActor () -> Date = Date.init
     }
 }

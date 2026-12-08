@@ -53,6 +53,8 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       # The tag is passed via env (not ${{ }} interpolation into the script) and
       # validated against the x.y.z shape, so a crafted tag name can't inject

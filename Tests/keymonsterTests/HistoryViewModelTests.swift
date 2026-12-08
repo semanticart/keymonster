@@ -86,13 +86,13 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(model.selectedID, model.filteredItems.first?.id)
     }
 
-    func testActivateSelectionReportsWhetherSomethingWasCopied() {
+    func testSelectedItemReflectsHighlightAndClearsWhenNoMatches() {
         let model = populatedViewModel()
         model.prepareForPresentation()
-        XCTAssertTrue(model.activateSelection())
+        XCTAssertNotNil(model.selectedItem)
 
         model.searchText = "no-such-content"
         XCTAssertNil(model.selectedID)
-        XCTAssertFalse(model.activateSelection())
+        XCTAssertNil(model.selectedItem)
     }
 }

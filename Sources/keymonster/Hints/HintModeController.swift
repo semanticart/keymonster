@@ -30,8 +30,9 @@ final class HintModeController {
         var labels: LabelSession
     }
 
-    private let overlay = HintOverlay()
-    private let keyInput = HintKeyPanel()
+    private let deps: Dependencies
+    private var overlay: any HintOverlayPresenting { deps.overlay }
+    private var keyInput: any HintKeyCapturing { deps.keyInput }
     private var session: Session?
     private var noticeTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
@@ -40,10 +41,10 @@ final class HintModeController {
 
     var isActive: Bool { session != nil || scanTask != nil || noticeTask != nil }
 
-    /// The user's file-path script, from Settings; injectable for tests.
-    var filePathScript: String { AppSettings.shared.filePathScript.trimmingCharacters(in: .whitespaces) }
+    private var filePathScript: String { deps.filePathScript() }
 
-    init() {
+    init(dependencies: Dependencies = Dependencies()) {
+        self.deps = dependencies
         keyInput.handler = { [weak self] key in self?.handle(key) }
     }
 
@@ -63,7 +64,7 @@ final class HintModeController {
     }
 
     private func activate(button: MouseClicker.Button) {
-        guard Paster.isTrusted else { Paster.requestAccess(); return }
+        guard deps.isTrusted() else { deps.requestAccess(); return }
         // Terminals draw their text themselves, so the AX scan finds none of
         // its links; kitty's are read from its screen text instead.
         scanTask?.cancel()
@@ -73,17 +74,14 @@ final class HintModeController {
         activationGeneration &+= 1
         let gen = activationGeneration
         pendingButton = button
-        let frontmost = NSWorkspace.shared.frontmostApplication
+        let frontmost = deps.frontmostApp()
         let findFiles = !filePathScript.isEmpty
+        let scanAX = deps.scanAX
+        let scanTerminal = deps.scanTerminal
 
         scanTask = Task { @MainActor [weak self] in
-            async let axScan = AXHintTargetFinder.scanAsync()
-            async let terminalScan: KittyLinkScanner.Outcome = {
-                if let frontmost {
-                    return await KittyLinkScanner.scanAsync(frontmost, findFiles: findFiles)
-                }
-                return KittyLinkScanner.Outcome()
-            }()
+            async let axScan = scanAX()
+            async let terminalScan = scanTerminal(frontmost, findFiles)
             let (scan, terminal) = await (axScan, terminalScan)
             guard let self, !Task.isCancelled, self.activationGeneration == gen else { return }
             self.scanTask = nil
@@ -101,14 +99,14 @@ final class HintModeController {
         terminal: KittyLinkScanner.Outcome
     ) {
         if let frontmost,
-           NSWorkspace.shared.frontmostApplication?.processIdentifier != frontmost.processIdentifier {
+           deps.frontmostApp()?.processIdentifier != frontmost.processIdentifier {
             log.debug("hint scan dropped: frontmost app changed")
             return
         }
         let found = (scan?.targets ?? []) + terminal.targets
         guard let windowFrame = scan?.windowFrame, !found.isEmpty else {
             log.info("no hint targets in the frontmost window")
-            NSSound.beep()
+            deps.beep()
             if let issue = terminal.issue, let frame = scan?.windowFrame {
                 flashNotice("Kitty link hints: \(issue.detail)", over: frame)
             }
@@ -116,7 +114,7 @@ final class HintModeController {
         }
         guard keyInput.start() else {
             log.error("could not take key focus for hint input")
-            NSSound.beep()
+            deps.beep()
             return
         }
 
@@ -128,9 +126,9 @@ final class HintModeController {
         let labels = LabelSession(
             anchors: targets.map(\.frame),
             windowFrame: windowFrame,
-            screenBounds: HintScreens.bounds(around: windowFrame),
+            screenBounds: deps.screenBounds(windowFrame),
             badgeSize: BadgeMetrics.size(forLabelLength:),
-            alignment: AppSettings.shared.centerSmallHints ? .adaptive : .leading
+            alignment: deps.centerSmallHints() ? .adaptive : .leading
         )
         session = Session(button: button, targets: targets, app: frontmost, labels: labels)
         // Hints may still exist (a titlebar's buttons) when kitty's links
@@ -192,25 +190,25 @@ final class HintModeController {
             let button = shifted ? session.button.opposite : session.button
             dismiss()
             if let bang = target.bang, let app = session.app {
-                KittyLinkScanner.type(bang, in: app)
+                deps.typeBang(bang, app)
                 return
             }
             if let file = target.file {
-                KittyLinkScanner.open(file, script: filePathScript)
+                deps.openFile(file, filePathScript)
                 return
             }
             if let url = target.linkURL, let app = session.app {
-                KittyLinkScanner.open(url, in: app)
+                deps.openURL(url, app)
                 return
             }
-            MouseClicker.clickOnceOverlaySettles(at: target.clickPoint, button: button)
+            deps.click(target.clickPoint, button)
         case .unwound:
             break // nothing typed and no zoom: backspace has nothing to undo
         case .zoomIn:
             // Zoom magnifies a screenshot; without Screen Recording there is
             // nothing meaningful to show, so drop the mode and let the prompt
             // (or Settings alert) take over.
-            guard WindowCapture.ensureAccess() else {
+            guard deps.ensureScreenAccess() else {
                 dismiss()
                 return
             }
@@ -225,8 +223,9 @@ final class HintModeController {
     /// beep would leave them guessing.
     private func flashNotice(_ text: String, over windowFrame: CGRect) {
         overlay.showBanner(text, windowFrame: windowFrame)
+        let duration = deps.noticeDuration
         noticeTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: duration)
             guard !Task.isCancelled, let self, self.session == nil else { return }
             self.overlay.hide()
         }
@@ -242,5 +241,45 @@ final class HintModeController {
         keyInput.stop()
         overlay.hide()
         session = nil
+    }
+}
+
+extension HintModeController {
+    @MainActor
+    struct Dependencies {
+        var overlay: any HintOverlayPresenting = HintOverlay()
+        var keyInput: any HintKeyCapturing = HintKeyPanel()
+        var isTrusted: @MainActor () -> Bool = { Paster.isTrusted }
+        var requestAccess: @MainActor () -> Void = { Paster.requestAccess() }
+        var ensureScreenAccess: @MainActor () -> Bool = { WindowCapture.ensureAccess() }
+        var beep: @MainActor () -> Void = { NSSound.beep() }
+        var frontmostApp: @MainActor () -> NSRunningApplication? = {
+            NSWorkspace.shared.frontmostApplication
+        }
+        var scanAX: @MainActor () async -> AXHintTargetFinder.Scan? = {
+            await AXHintTargetFinder.scanAsync()
+        }
+        var scanTerminal: @MainActor (NSRunningApplication?, Bool) async -> KittyLinkScanner.Outcome = {
+            guard let app = $0 else { return KittyLinkScanner.Outcome() }
+            return await KittyLinkScanner.scanAsync(app, findFiles: $1)
+        }
+        var click: @MainActor (CGPoint, MouseClicker.Button) -> Void = {
+            MouseClicker.clickOnceOverlaySettles(at: $0, button: $1)
+        }
+        var typeBang: @MainActor (BangTarget, NSRunningApplication) -> Void = {
+            KittyLinkScanner.type($0, in: $1)
+        }
+        var openFile: @MainActor (FileTarget, String) -> Void = {
+            KittyLinkScanner.open($0, script: $1)
+        }
+        var openURL: @MainActor (String, NSRunningApplication) -> Void = {
+            KittyLinkScanner.open($0, in: $1)
+        }
+        var filePathScript: @MainActor () -> String = {
+            AppSettings.shared.filePathScript.trimmingCharacters(in: .whitespaces)
+        }
+        var centerSmallHints: @MainActor () -> Bool = { AppSettings.shared.centerSmallHints }
+        var screenBounds: @MainActor (CGRect) -> CGRect = { HintScreens.bounds(around: $0) }
+        var noticeDuration: Duration = .seconds(6)
     }
 }
