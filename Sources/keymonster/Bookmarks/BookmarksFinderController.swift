@@ -9,13 +9,32 @@ private let log = Logger(subsystem: "keymonster", category: "bookmarks")
 /// the highlighted bookmark's url in the default browser.
 @MainActor
 final class BookmarksFinderController {
+    /// Live storage, panel host, and URL-opening edges, injectable for tests.
+    struct Dependencies {
+        var host: FloatingPanelHost?
+        var loadBookmarks: @MainActor () -> [Bookmark] = {
+            try? BookmarksStore.ensureExists()
+            return BookmarksStore.load()
+        }
+        var loadProviders: @MainActor () -> [SuggestionProvider] = {
+            var providers: [SuggestionProvider] = ProviderStore.loadCached()
+            if AppSettings.shared.appsInPalette { providers.append(ApplicationsProvider.cached()) }
+            return providers
+        }
+        var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+        var runScript: @MainActor (String) -> Void = { ScriptRunner().run(ScriptShortcut(path: $0)) }
+        var beep: @MainActor () -> Void = { NSSound.beep() }
+    }
+
     private let host: FloatingPanelHost
+    private let dependencies: Dependencies
     private let viewModel = BookmarksFinderViewModel()
 
     var isActive: Bool { host.isVisible }
 
-    init() {
-        host = FloatingPanelHost(contentSize: FinderPanelSize.compact)
+    init(dependencies: Dependencies = Dependencies()) {
+        self.dependencies = dependencies
+        host = dependencies.host ?? FloatingPanelHost(contentSize: FinderPanelSize.compact)
         host.onCommand = { [weak self] command in
             self?.handle(command)
         }
@@ -37,10 +56,7 @@ final class BookmarksFinderController {
 
     private func show() {
         log.debug("show bookmarks finder")
-        try? BookmarksStore.ensureExists()
-        var providers: [SuggestionProvider] = ProviderStore.loadCached()
-        if AppSettings.shared.appsInPalette { providers.append(ApplicationsProvider.cached()) }
-        viewModel.present(bookmarks: BookmarksStore.load(), providers: providers)
+        viewModel.present(bookmarks: dependencies.loadBookmarks(), providers: dependencies.loadProviders())
         host.show()
     }
 
@@ -59,14 +75,14 @@ final class BookmarksFinderController {
 
     private func open(_ bookmark: Bookmark?) {
         guard let bookmark, let url = bookmark.resolvedURL else {
-            NSSound.beep()
+            dependencies.beep()
             return
         }
         dismiss()
         if let scriptPath = bookmark.scriptPath {
-            ScriptRunner().run(ScriptShortcut(path: scriptPath))
+            dependencies.runScript(scriptPath)
         } else {
-            NSWorkspace.shared.open(url)
+            dependencies.openURL(url)
         }
     }
 }
