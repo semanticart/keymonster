@@ -42,10 +42,13 @@ protocol AXTextTree {
     /// this description ("tada emoji"), so a whole-field read needs it; the
     /// occurrence search doesn't, hence the default.
     func description(of element: Element) -> String?
+    /// Optional cycle-detection identity for live AX nodes; nil skips dedup.
+    func elementIdentity(of element: Element) -> AnyHashable?
 }
 
 extension AXTextTree {
     func description(of element: Element) -> String? { nil }
+    func elementIdentity(of element: Element) -> AnyHashable? { nil }
 }
 
 /// Bounds so an enormous field (a whole document) can't hang the app while we
@@ -131,11 +134,13 @@ struct TextSearch<Tree: AXTextTree> {
             guard let text = tree.stringValue(of: leaf) else { continue }
             for offset in TextMatches.offsets(of: character, in: text) {
                 if result.count >= budget.maxOccurrences { break }
+                if !budget.hasTimeLeft() { break }
                 guard let rect = tree.bounds(of: leaf, at: offset),
                       !rect.isEmpty, rect.intersects(window) else { continue }
-                // Click the left edge of the glyph so the caret lands before it.
-                let point = CGPoint(x: rect.minX + max(1, rect.width * 0.25), y: rect.midY)
-                result.append(TextOccurrence(rect: rect.intersection(window), caret: .click(point)))
+                let clipped = rect.intersection(window)
+                // Click the left edge of the glyph inside the window so the caret lands before it.
+                let point = CGPoint(x: clipped.minX + max(1, clipped.width * 0.25), y: clipped.midY)
+                result.append(TextOccurrence(rect: clipped, caret: .click(point)))
             }
         }
         return result
@@ -147,8 +152,14 @@ struct TextSearch<Tree: AXTextTree> {
         var result: [Tree.Element] = []
         var stack = tree.children(of: element).reversed().map { $0 }
         var visited = 0
-        while let node = stack.popLast(), result.count < budget.maxOccurrences,
-              visited < budget.maxLeafNodes {
+        var seen: Set<AnyHashable> = []
+        if let rootID = tree.elementIdentity(of: element) {
+            seen.insert(rootID)
+        }
+        while let node = stack.popLast(), visited < budget.maxLeafNodes, budget.hasTimeLeft() {
+            if let id = tree.elementIdentity(of: node), !seen.insert(id).inserted {
+                continue
+            }
             visited += 1
             let children = tree.children(of: node)
             if children.isEmpty {

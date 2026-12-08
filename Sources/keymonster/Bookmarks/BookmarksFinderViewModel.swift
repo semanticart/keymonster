@@ -47,18 +47,10 @@ final class BookmarksFinderViewModel: ObservableObject {
         focusBump &+= 1
     }
 
-    /// Move the highlight by `delta` rows through the filtered list, clamped to
+    /// Move the highlight by `delta` rows through the filtered list, wrapping at
     /// the ends (positive = down).
     func moveSelection(by delta: Int) {
-        let bookmarks = filteredBookmarks
-        guard !bookmarks.isEmpty else { selectedID = nil; return }
-        if let id = selectedID, let index = bookmarks.firstIndex(where: { $0.id == id }) {
-            let count = bookmarks.count
-            let next = ((index + delta) % count + count) % count // wrap around
-            selectedID = bookmarks[next].id
-        } else {
-            selectedID = delta >= 0 ? bookmarks.first?.id : bookmarks.last?.id
-        }
+        selectedID = FinderSelection.moved(selectedID: selectedID, in: filteredBookmarks, by: delta)
     }
 
     /// The highlighted bookmark to open, or nil if nothing is selected.

@@ -14,9 +14,7 @@ struct BookmarksSettingsSection: View {
     @State private var copiedInstructions = false
 
     private var lastFailure: ScriptLog.Failure? {
-        guard let failure = scriptLog.lastFailure,
-              failure.script == BookmarksEditorController.logName else { return nil }
-        return failure
+        scriptLog.lastFailure(for: .bookmarks)
     }
 
     var body: some View {
@@ -29,6 +27,9 @@ struct BookmarksSettingsSection: View {
         .onAppear {
             refreshCount()
             BookmarksEditorController.shared.onFinish = refreshCount
+        }
+        .onDisappear {
+            BookmarksEditorController.shared.onFinish = {}
         }
     }
 
@@ -67,7 +68,9 @@ struct BookmarksSettingsSection: View {
                     BookmarksEditorController.shared.trigger()
                 }
                 Button("Reveal in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([BookmarksStore.defaultURL()])
+                    let url = BookmarksStore.defaultURL()
+                    try? BookmarksStore.ensureExists(at: url)
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
                 }
                 Spacer()
             }

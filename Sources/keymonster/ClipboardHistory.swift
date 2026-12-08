@@ -76,6 +76,19 @@ struct ClipItem: Identifiable {
             contentHash: contentHash
         )
     }
+
+    func demotedToLazyRichText() -> ClipItem {
+        ClipItem(
+            id: id,
+            content: content,
+            date: date,
+            sourceAppName: sourceAppName,
+            sourceAppBundleID: sourceAppBundleID,
+            richTextData: nil,
+            richTextType: richTextType,
+            contentHash: contentHash
+        )
+    }
 }
 
 extension ClipItem: Equatable {
@@ -175,20 +188,30 @@ extension ClipItem {
 /// Fast single-line preview helper that avoids splitting multi-MB strings.
 enum ClipTextPreview {
     static func firstLine(of text: String, maxCharacters: Int = 200) -> String {
+        guard maxCharacters > 0 else { return "" }
         var index = text.startIndex
         while index < text.endIndex {
-            // Find end of current line.
-            var lineEnd = index
-            while lineEnd < text.endIndex && !text[lineEnd].isNewline {
-                lineEnd = text.index(after: lineEnd)
+            while index < text.endIndex, !text[index].isNewline, text[index].isWhitespace {
+                index = text.index(after: index)
             }
-            let slice = text[index..<lineEnd].trimmingCharacters(in: .whitespaces)
-            if !slice.isEmpty {
-                return slice.count > maxCharacters ? String(slice.prefix(maxCharacters)) : slice
+            if index == text.endIndex { break }
+            if text[index].isNewline {
+                index = text.index(after: index)
+                continue
             }
-            index = lineEnd < text.endIndex ? text.index(after: lineEnd) : lineEnd
+            let contentStart = index
+            var count = 0
+            while index < text.endIndex, !text[index].isNewline, count < maxCharacters {
+                index = text.index(after: index)
+                count += 1
+            }
+            let slice = text[contentStart..<index]
+            if index == text.endIndex || text[index].isNewline {
+                return slice.trimmingCharacters(in: .whitespaces)
+            }
+            return String(slice)
         }
-        return text.prefix(maxCharacters).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ""
     }
 }
 
@@ -201,9 +224,10 @@ final class ClipboardHistory: ObservableObject {
     private var store: ClipStore?
     private let maxItems = 10_000
     private let maxInMemoryImages = 8
+    private let maxInMemoryRichText = 8
     private var hashToID: [String: UUID] = [:]
-    private var fetchedImages: [UUID: Data] = [:]
-    private var fetchedImageOrder: [UUID] = []
+    private var fetchedImages = LRUCache<UUID, Data>(capacity: 8)
+    var onClear: (() -> Void)?
 
     func configure(store: ClipStore) {
         self.store = store
@@ -214,7 +238,6 @@ final class ClipboardHistory: ObservableObject {
         guard let store, let records = try? store.loadMetadata() else { return }
         items = records.compactMap { ClipItem(from: $0) }
         fetchedImages.removeAll()
-        fetchedImageOrder.removeAll()
         rebuildHashIndex()
     }
 
@@ -230,12 +253,11 @@ final class ClipboardHistory: ObservableObject {
         case .image(let data):
             return data
         case .storedImage:
-            if let cached = fetchedImages[item.id] {
-                touchFetchedImage(id: item.id)
+            if let cached = fetchedImages.value(forKey: item.id) {
                 return cached
             }
             guard let data = try? store?.loadImageData(id: item.id) else { return nil }
-            cacheFetchedImage(data, for: item.id)
+            fetchedImages.set(data, forKey: item.id)
             return data
         case .text, .fileURLs:
             return nil
@@ -287,6 +309,7 @@ final class ClipboardHistory: ObservableObject {
         hashToID[hash] = newItem.id
         insertIntoStore(newItem)
         demoteExcessInMemoryImages()
+        demoteExcessInMemoryRichText()
 
         if items.count > maxItems {
             let overflow = items.count - maxItems
@@ -306,9 +329,16 @@ final class ClipboardHistory: ObservableObject {
         items.removeAll()
         hashToID.removeAll()
         fetchedImages.removeAll()
-        fetchedImageOrder.removeAll()
         store?.deleteAllBackground()
+        onClear?()
+        NotificationCenter.default.post(name: Self.didClearNotification, object: self)
     }
+
+    func flush() {
+        store?.flushWrites()
+    }
+
+    static let didClearNotification = Notification.Name("keymonster.clipboardHistoryDidClear")
 
     private func demoteExcessInMemoryImages() {
         guard store != nil else { return }
@@ -323,23 +353,19 @@ final class ClipboardHistory: ObservableObject {
         }
     }
 
-    private func cacheFetchedImage(_ data: Data, for id: UUID) {
-        fetchedImages[id] = data
-        touchFetchedImage(id: id)
-        while fetchedImageOrder.count > maxInMemoryImages {
-            let evicted = fetchedImageOrder.removeFirst()
-            fetchedImages.removeValue(forKey: evicted)
+    private func demoteExcessInMemoryRichText() {
+        guard store != nil else { return }
+        var inlineCount = 0
+        for index in items.indices where items[index].richTextData != nil {
+            inlineCount += 1
+            if inlineCount > maxInMemoryRichText {
+                items[index] = items[index].demotedToLazyRichText()
+            }
         }
-    }
-
-    private func touchFetchedImage(id: UUID) {
-        fetchedImageOrder.removeAll { $0 == id }
-        fetchedImageOrder.append(id)
     }
 
     private func removeCachedImage(id: UUID) {
         fetchedImages.removeValue(forKey: id)
-        fetchedImageOrder.removeAll { $0 == id }
     }
 
     private func insertIntoStore(_ item: ClipItem) {

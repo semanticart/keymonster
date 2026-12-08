@@ -7,6 +7,7 @@ import AppKit
 final class HintOverlay {
     private var window: NSWindow?
     private var view: HintOverlayView?
+    private var axFrame: CGRect?
     /// AX (top-left origin) coordinates of the overlay window's own origin —
     /// what to subtract to make a global AX rect view-local.
     private var origin: CGPoint = .zero
@@ -81,6 +82,7 @@ final class HintOverlay {
             panel: layout.panel,
             canvas: layout.canvas,
             image: nil,
+            imageRect: layout.canvas,
             content: layout.content,
             badges: layout.badges.indices.map { index in
                 HintOverlayView.Badge(
@@ -96,9 +98,15 @@ final class HintOverlay {
         // The panel draws at once, empty; the screenshot fills in when the
         // capture lands. A failed capture leaves it as it is.
         captureTask = Task { [weak self, weak view] in
-            let image = await WindowCapture.below(self?.window, bounds: area)
-            guard !Task.isCancelled, let image, let view else { return }
-            view.zoom?.image = image
+            let capture = await WindowCapture.below(self?.window, bounds: area)
+            guard !Task.isCancelled, let capture, let view else { return }
+            let drawRect = CaptureGeometry.imageDrawRect(
+                capturedBounds: capture.capturedBounds,
+                requestedBounds: area,
+                targetRect: layout.canvas
+            )
+            view.zoom?.imageRect = drawRect
+            view.zoom?.image = capture.image
         }
     }
 
@@ -109,36 +117,29 @@ final class HintOverlay {
         view?.typed = ""
     }
 
-    /// Lays a fresh transparent, click-through overlay window over the screen
-    /// containing the target window and returns its view, or nil if there's no
-    /// screen.
+    /// Installs or reuses the transparent, click-through overlay window over
+    /// the screen containing the target window and returns its view.
     @discardableResult
     private func install(around windowFrame: CGRect) -> HintOverlayView? {
-        hide()
-        guard let primary = NSScreen.screens.first else { return nil }
         let frame = HintScreens.bounds(around: windowFrame)
-        let cocoaFrame = HintGeometry.cocoaRect(
-            fromAX: frame, primaryScreenHeight: primary.frame.height
-        )
+        let localWindowRegion = windowFrame.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        if let existingView = view, let existingWindow = window, axFrame == frame {
+            captureTask?.cancel()
+            existingView.reset(windowRegion: localWindowRegion)
+            existingWindow.orderFrontRegardless()
+            return existingView
+        }
 
-        let window = NSWindow(
-            contentRect: cocoaFrame, styleMask: .borderless, backing: .buffered, defer: false
-        )
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.ignoresMouseEvents = true
-        window.level = .screenSaver
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        window.isReleasedWhenClosed = false
+        hide()
+        guard let created = OverlayWindow.make(axFrame: frame) else { return nil }
+        let view = HintOverlayView(frame: CGRect(origin: .zero, size: created.cocoaFrame.size))
+        view.windowRegion = localWindowRegion
+        created.window.contentView = view
+        created.window.orderFrontRegardless()
 
-        let view = HintOverlayView(frame: CGRect(origin: .zero, size: cocoaFrame.size))
-        view.windowRegion = windowFrame.offsetBy(dx: -frame.minX, dy: -frame.minY)
-        window.contentView = view
-        window.orderFrontRegardless()
-
-        self.window = window
+        self.window = created.window
         self.view = view
+        self.axFrame = frame
         self.origin = frame.origin
         return view
     }
@@ -152,6 +153,7 @@ final class HintOverlay {
         window?.orderOut(nil)
         window = nil
         view = nil
+        axFrame = nil
     }
 
     /// Runs the presentation half of a `LabelSession` effect. `.commit` and

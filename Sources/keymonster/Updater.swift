@@ -48,15 +48,19 @@ final class Updater: NSObject, ObservableObject {
             userDriverDelegate: self
         )
         self.controller = controller
+        controller.updater.automaticallyChecksForUpdates = settings.checkForUpdates
+        controller.updater.automaticallyDownloadsUpdates = settings.installUpdatesAutomatically
         controller.startUpdater()
 
         settings.$checkForUpdates
+            .dropFirst()
             .removeDuplicates()
             .sink { [weak controller] enabled in
                 controller?.updater.automaticallyChecksForUpdates = enabled
             }
             .store(in: &cancellables)
         settings.$installUpdatesAutomatically
+            .dropFirst()
             .removeDuplicates()
             .sink { [weak controller] enabled in
                 controller?.updater.automaticallyDownloadsUpdates = enabled
@@ -67,6 +71,7 @@ final class Updater: NSObject, ObservableObject {
     /// Check now and show Sparkle's dialog, whatever the outcome. This is also
     /// how a gently-reminded update is brought in focus.
     func checkForUpdates() {
+        NSApp.activate(ignoringOtherApps: true)
         controller?.checkForUpdates(nil)
     }
 

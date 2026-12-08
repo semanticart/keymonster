@@ -6,9 +6,8 @@ private let log = Logger(subsystem: "keymonster", category: "hints.finder")
 
 /// Walks the accessibility tree of the frontmost app's focused window and
 /// returns every on-screen clickable element, so hint mode can label them.
-@MainActor
 enum AXHintTargetFinder {
-    struct Scan {
+    struct Scan: Sendable {
         let targets: [HintTarget]
         /// Focused window frame in AX (global, top-left origin) coordinates.
         let windowFrame: CGRect
@@ -28,17 +27,18 @@ enum AXHintTargetFinder {
     /// One breadth-first pass over the window; `foundWebContent` reports whether
     /// a populated `AXWebArea` was seen, which tells `scan` the web tree has been
     /// built (as opposed to only the native chrome).
-    struct Walk {
+    struct Walk: Sendable {
         var targets: [HintTarget]
         var foundWebContent: Bool
     }
 
-    private struct ScanSetup {
-        let window: AXUIElement
+    private struct ScanSetup: Sendable {
+        let window: AXElementBox
         let windowFrame: CGRect
         let webBacked: Bool
     }
 
+    @MainActor
     private static func prepareScan() -> ScanSetup? {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let axApp = AXClient.application(app) else { return nil }
@@ -46,10 +46,7 @@ enum AXHintTargetFinder {
         // Browsers and Electron apps only build an accessibility tree for their
         // web content once an assistive client asks for it. These app-level
         // attributes are that ask: WebKit/AppKit honor the first, Chromium and
-        // Electron the second. (Chromium returns an error from the set yet still
-        // acts on it, so the return value is not a usable signal — we classify
-        // the app by its bundle instead. `AXPrewarmer` normally makes this ask on
-        // app switch, so the tree is usually already built by now.)
+        // Electron the second.
         AXClient.enableWebAccessibility(for: axApp)
         let webBacked = WebApp.isWebBacked(app)
 
@@ -58,7 +55,11 @@ enum AXHintTargetFinder {
             log.info("no focused window for \(app.bundleIdentifier ?? "?")")
             return nil
         }
-        return ScanSetup(window: window, windowFrame: windowFrame, webBacked: webBacked)
+        return ScanSetup(
+            window: AXElementBox(element: window),
+            windowFrame: windowFrame,
+            webBacked: webBacked
+        )
     }
 
     private static func finalizeScan(
@@ -74,50 +75,66 @@ enum AXHintTargetFinder {
         return Scan(targets: coalesced, windowFrame: windowFrame)
     }
 
+    @MainActor
     static func scan() -> Scan? {
         guard let setup = prepareScan() else { return nil }
         let deadline = Date().addingTimeInterval(tenacityBudget)
-        var result = walk(window: setup.window, windowFrame: setup.windowFrame)
+        var result = walk(window: setup.window.element, windowFrame: setup.windowFrame)
         var attempts = 1
         while setup.webBacked, !result.foundWebContent, Date() < deadline {
             usleep(50_000)
-            result = walk(window: setup.window, windowFrame: setup.windowFrame)
+            result = walk(window: setup.window.element, windowFrame: setup.windowFrame)
             attempts += 1
         }
         return finalizeScan(result, windowFrame: setup.windowFrame, attempts: attempts, webBacked: setup.webBacked)
     }
 
+    @MainActor
     static func scanAsync() async -> Scan? {
         guard let setup = prepareScan() else { return nil }
-        // The first pass on a freshly-enabled Chromium/Electron window often sees
-        // only the native chrome (toolbar, traffic lights) because the AXWebArea
-        // hasn't been built yet. Re-walk until the web content shows up, bounded
-        // so a native window or an empty page can't stall activation.
-        let deadline = Date().addingTimeInterval(tenacityBudget)
-        var result = walk(window: setup.window, windowFrame: setup.windowFrame)
-        var attempts = 1
-        while setup.webBacked, !result.foundWebContent, Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(50))
+        return await Task.detached(priority: .userInitiated) {
+            let deadline = Date().addingTimeInterval(tenacityBudget)
+            var result = walk(
+                window: setup.window.element,
+                windowFrame: setup.windowFrame,
+                shouldStop: { Task.isCancelled }
+            )
+            var attempts = 1
+            while setup.webBacked, !result.foundWebContent, Date() < deadline, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled else { return nil }
+                result = walk(
+                    window: setup.window.element,
+                    windowFrame: setup.windowFrame,
+                    shouldStop: { Task.isCancelled }
+                )
+                attempts += 1
+            }
             guard !Task.isCancelled else { return nil }
-            result = walk(window: setup.window, windowFrame: setup.windowFrame)
-            attempts += 1
-        }
-        return finalizeScan(result, windowFrame: setup.windowFrame, attempts: attempts, webBacked: setup.webBacked)
+            return finalizeScan(
+                result, windowFrame: setup.windowFrame, attempts: attempts, webBacked: setup.webBacked
+            )
+        }.value
     }
 
     /// A single breadth-first sweep of `window` for clickable, on-screen targets.
     /// Internal so the `hintscan` debug runner can measure a lone pass.
-    static func walk(window: AXUIElement, windowFrame: CGRect) -> Walk {
+    static func walk(
+        window: AXUIElement, windowFrame: CGRect, shouldStop: () -> Bool = { false }
+    ) -> Walk {
         let start = Date()
         var targets: [HintTarget] = []
         var seenFrames: Set<String> = []
+        var visited: Set<AXElementRef> = []
         var queue: [AXUIElement] = [window]
         var head = 0
         var foundWebContent = false
 
-        while head < queue.count, head < maxElements, Date().timeIntervalSince(start) < timeBudget {
+        while head < queue.count, head < maxElements,
+              Date().timeIntervalSince(start) < timeBudget, !shouldStop() {
             let element = queue[head]
             head += 1
+            guard visited.insert(AXElementRef(element: element)).inserted else { continue }
 
             let values = AXClient.attributes(of: element, [
                 kAXRoleAttribute as String,
@@ -158,6 +175,7 @@ enum AXHintTargetFinder {
 
     /// The frontmost app's focused window frame in AX coordinates, for overlays
     /// that don't need an element scan (grid mode).
+    @MainActor
     static func focusedWindowFrame() -> CGRect? {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let axApp = AXClient.application(app) else { return nil }

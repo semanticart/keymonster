@@ -105,12 +105,18 @@ extension KittyHealth {
     /// The real environment. Spawns a few short processes, so call it off the
     /// main thread when a UI is waiting. Looks at the frontmost kitty, or any
     /// running one (Settings is frontmost while it's displayed).
-    static func live() -> KittyHealth {
+    @MainActor
+    static func runningKittyInfo() -> (pid: pid_t?, bundleURL: URL?) {
         let kitty = NSWorkspace.shared.frontmostApplication.flatMap {
             $0.bundleIdentifier == KittyRemote.bundleID ? $0 : nil
         } ?? NSRunningApplication.runningApplications(withBundleIdentifier: KittyRemote.bundleID).first
+        return (kitty?.processIdentifier, kitty?.bundleURL)
+    }
 
-        return live(pid: kitty?.processIdentifier, bundleURL: kitty?.bundleURL)
+    @MainActor
+    static func live() -> KittyHealth {
+        let info = runningKittyInfo()
+        return live(pid: info.pid, bundleURL: info.bundleURL)
     }
 
     static func live(pid: pid_t?, bundleURL: URL?) -> KittyHealth {

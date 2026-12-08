@@ -195,4 +195,30 @@ final class TextOccurrenceTests: XCTestCase {
         let expired = TextSearchBudget(maxOccurrences: 100, maxLeafNodes: 100, hasTimeLeft: { false })
         XCTAssertTrue(find("h", in: RecordedTrees.nativeField, budget: expired).isEmpty)
     }
+
+    func testLeafSearchFindsMatchesPastMaxOccurrencesLeafIndexAndClipsClickPoint() {
+        // 5 non-matching leaves before a matching leaf, with maxOccurrences=2:
+        // leaf collection must not stop at 2 leaves.
+        let nonMatching = (0..<5).map { idx in
+            RecordedTree.Node(
+                role: "AXStaticText", value: "zzzz\(idx)",
+                geometry: .glyphs(origin: CGPoint(x: 20, y: 50), size: CGSize(width: 8, height: 18))
+            )
+        }
+        // Partially off the left edge of window (x = -10, width = 20 -> visible [0, 10]).
+        let partiallyOffscreen = RecordedTree.Node(
+            role: "AXStaticText", value: "a",
+            geometry: .glyphs(origin: CGPoint(x: -10, y: 50), size: CGSize(width: 20, height: 18))
+        )
+        let root = RecordedTree.Node(
+            role: "AXTextArea", value: "zzzz0a",
+            geometry: .junk(CGRect(x: 0, y: 1117, width: 0, height: 0)),
+            children: nonMatching + [partiallyOffscreen]
+        )
+        let budget = TextSearchBudget(maxOccurrences: 2, maxLeafNodes: 50, hasTimeLeft: { true })
+        let hits = find("a", in: root, budget: budget)
+        XCTAssertEqual(hits.count, 1)
+        XCTAssertEqual(hits[0].rect, CGRect(x: 0, y: 50, width: 10, height: 18))
+        XCTAssertEqual(hits[0].caret, .click(CGPoint(x: 2.5, y: 59)))
+    }
 }

@@ -11,9 +11,7 @@ struct EditorSettingsSection: View {
     @ObservedObject private var scriptLog = ScriptLog.shared
 
     private var lastEditorFailure: ScriptLog.Failure? {
-        guard let failure = scriptLog.lastFailure,
-              failure.script == ExternalEditorController.logName else { return nil }
-        return failure
+        scriptLog.lastFailure(for: .externalEditor)
     }
 
     var body: some View {

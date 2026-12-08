@@ -47,15 +47,7 @@ final class MenuFinderViewModel: ObservableObject {
     /// Move the highlight by `delta` rows through the filtered list, wrapping at
     /// the ends (positive = down).
     func moveSelection(by delta: Int) {
-        let items = filteredItems
-        guard !items.isEmpty else { selectedID = nil; return }
-        if let id = selectedID, let index = items.firstIndex(where: { $0.id == id }) {
-            let count = items.count
-            let next = ((index + delta) % count + count) % count // wrap around
-            selectedID = items[next].id
-        } else {
-            selectedID = delta >= 0 ? items.first?.id : items.last?.id
-        }
+        selectedID = FinderSelection.moved(selectedID: selectedID, in: filteredItems, by: delta)
     }
 
     /// The highlighted item to run, or nil if nothing is selected. The caller

@@ -12,8 +12,8 @@ enum Subprocess {
         let timedOut: Bool
     }
 
-    /// Thread-safe bounded byte buffer for draining a child pipe via
-    /// `readabilityHandler`. Excess bytes beyond `limit` are still read and
+    /// Thread-safe bounded byte buffer for draining a child pipe via a
+    /// `DispatchSourceRead`. Excess bytes beyond `limit` are still read and
     /// discarded so the child never blocks on a full pipe buffer.
     private final class BoundedBuffer: @unchecked Sendable {
         private let lock = NSLock()
@@ -62,8 +62,17 @@ enum Subprocess {
     }
 
     private struct PipeCapture {
-        let handle: FileHandle
+        let source: DispatchSourceRead
+        let queue: DispatchQueue
         let leftGroup: AtomicFlag
+    }
+
+    private struct WaitContext {
+        let process: Process
+        let processGroup: DispatchGroup
+        let pipesGroup: DispatchGroup
+        let terminated: AtomicFlag
+        let captures: [PipeCapture]
     }
 
     static func run(
@@ -84,115 +93,198 @@ enum Subprocess {
         if let currentDirectory { process.currentDirectoryURL = currentDirectory }
         process.standardInput = FileHandle.nullDevice
 
-        let group = DispatchGroup()
+        let processGroup = DispatchGroup()
+        let pipesGroup = DispatchGroup()
+        let stdoutBuffer = BoundedBuffer(limit: maxStdoutBytes)
+        let stderrBuffer = BoundedBuffer(limit: maxStderrBytes)
         var captures: [PipeCapture] = []
 
-        let stdoutBuffer = BoundedBuffer(limit: maxStdoutBytes)
-        if captureStdout {
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            captures.append(attachReader(pipe: pipe, buffer: stdoutBuffer, group: group))
-        } else {
-            process.standardOutput = FileHandle.nullDevice
+        if let capture = configureStream(
+            enabled: captureStdout, buffer: stdoutBuffer, group: pipesGroup,
+            assign: { process.standardOutput = $0 }
+        ) {
+            captures.append(capture)
         }
-
-        let stderrBuffer = BoundedBuffer(limit: maxStderrBytes)
-        if captureStderr {
-            let pipe = Pipe()
-            process.standardError = pipe
-            captures.append(attachReader(pipe: pipe, buffer: stderrBuffer, group: group))
-        } else {
-            process.standardError = FileHandle.nullDevice
+        if let capture = configureStream(
+            enabled: captureStderr, buffer: stderrBuffer, group: pipesGroup,
+            assign: { process.standardError = $0 }
+        ) {
+            captures.append(capture)
         }
 
         let terminated = AtomicFlag()
-        group.enter()
+        processGroup.enter()
         process.terminationHandler = { _ in
-            if terminated.testAndSet() {
-                group.leave()
-            }
+            if terminated.testAndSet() { processGroup.leave() }
         }
 
         do {
             try process.run()
         } catch {
-            closeCaptures(captures, group: group)
-            if terminated.testAndSet() {
-                group.leave()
-            }
+            closeCaptures(captures)
+            _ = pipesGroup.wait(timeout: .now() + 0.15)
+            if terminated.testAndSet() { processGroup.leave() }
             throw error
         }
 
-        let timedOut = waitForCompletion(
-            process: process, group: group, terminated: terminated, captures: captures, timeout: timeout
+        let context = WaitContext(
+            process: process, processGroup: processGroup, pipesGroup: pipesGroup,
+            terminated: terminated, captures: captures
         )
-        let status: Int32 = timedOut ? -1 : process.terminationStatus
+        let timedOut = waitForCompletion(context, timeout: timeout)
         return Output(
-            status: status,
+            status: timedOut ? -1 : process.terminationStatus,
             stdout: stdoutBuffer.data,
             stderr: stderrBuffer.data,
             timedOut: timedOut
         )
     }
 
+    private static func configureStream(
+        enabled: Bool,
+        buffer: BoundedBuffer,
+        group: DispatchGroup,
+        assign: (Any) -> Void
+    ) -> PipeCapture? {
+        guard enabled else {
+            assign(FileHandle.nullDevice)
+            return nil
+        }
+        let pipe = Pipe()
+        assign(pipe)
+        return attachReader(pipe: pipe, buffer: buffer, group: group)
+    }
+
     private static func attachReader(
         pipe: Pipe, buffer: BoundedBuffer, group: DispatchGroup
     ) -> PipeCapture {
         let handle = pipe.fileHandleForReading
+        let fileDescriptor = handle.fileDescriptor
+        let flags = fcntl(fileDescriptor, F_GETFL)
+        if flags >= 0 {
+            _ = fcntl(fileDescriptor, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        let queue = DispatchQueue(label: "keymonster.subprocess.pipe", qos: .utility)
+        let source = DispatchSource.makeReadSource(fileDescriptor: fileDescriptor, queue: queue)
         let leftGroup = AtomicFlag()
         group.enter()
-        handle.readabilityHandler = { fileHandle in
-            let chunk = fileHandle.availableData
-            if chunk.isEmpty {
-                fileHandle.readabilityHandler = nil
-                if leftGroup.testAndSet() {
-                    group.leave()
-                }
-            } else {
-                buffer.append(chunk)
-            }
-        }
-        return PipeCapture(handle: handle, leftGroup: leftGroup)
-    }
 
-    private static func closeCaptures(_ captures: [PipeCapture], group: DispatchGroup) {
-        for capture in captures {
-            capture.handle.readabilityHandler = nil
-            try? capture.handle.close()
-            if capture.leftGroup.testAndSet() {
+        source.setEventHandler {
+            drainPipe(fileDescriptor: fileDescriptor, source: source, buffer: buffer)
+        }
+
+        // Because event and cancel handlers share one serial queue, read() and
+        // close() are strictly serialized and never race.
+        source.setCancelHandler {
+            try? handle.close()
+            if leftGroup.testAndSet() {
                 group.leave()
             }
         }
+
+        source.resume()
+        return PipeCapture(source: source, queue: queue, leftGroup: leftGroup)
     }
 
-    private static func waitForCompletion(
-        process: Process,
-        group: DispatchGroup,
-        terminated: AtomicFlag,
-        captures: [PipeCapture],
-        timeout: TimeInterval?
-    ) -> Bool {
-        guard let timeout else {
-            group.wait()
-            return false
-        }
-        if group.wait(timeout: .now() + max(0, timeout)) == .success {
-            return false
-        }
-        let pid = process.processIdentifier
-        if !terminated.isSet, pid > 0 {
-            kill(pid, SIGTERM)
-        }
-        if group.wait(timeout: .now() + 0.15) == .timedOut {
-            if !terminated.isSet, pid > 0 {
-                kill(pid, SIGKILL)
+    private static func drainPipe(
+        fileDescriptor: Int32, source: DispatchSourceRead, buffer: BoundedBuffer
+    ) {
+        var readBuffer = [UInt8](repeating: 0, count: 16 * 1024)
+        while true {
+            let count = readBuffer.withUnsafeMutableBytes { raw in
+                Darwin.read(fileDescriptor, raw.baseAddress, raw.count)
             }
-            _ = group.wait(timeout: .now() + 0.15)
+            if count > 0 {
+                buffer.append(Data(readBuffer.prefix(count)))
+            } else if count == 0 {
+                source.cancel()
+                return
+            } else if errno == EINTR {
+                continue
+            } else if errno == EAGAIN || errno == EWOULDBLOCK {
+                return
+            } else {
+                source.cancel()
+                return
+            }
         }
-        closeCaptures(captures, group: group)
-        if terminated.testAndSet() {
-            group.leave()
+    }
+
+    private static func closeCaptures(_ captures: [PipeCapture]) {
+        for capture in captures {
+            capture.source.cancel()
+        }
+    }
+
+    private static func waitForCompletion(_ context: WaitContext, timeout: TimeInterval?) -> Bool {
+        let finishedInTime = waitForExit(context.processGroup, timeout: timeout)
+        if finishedInTime {
+            // Drain buffered bytes, but don't hang if a detached grandchild inherited a pipe.
+            if context.pipesGroup.wait(timeout: .now() + 0.15) == .timedOut {
+                closeCaptures(context.captures)
+                _ = context.pipesGroup.wait(timeout: .now() + 0.15)
+            }
+            return false
+        }
+
+        terminateProcessTree(context)
+        closeCaptures(context.captures)
+        _ = context.pipesGroup.wait(timeout: .now() + 0.15)
+        if context.terminated.testAndSet() {
+            context.processGroup.leave()
         }
         return true
+    }
+
+    private static func waitForExit(_ group: DispatchGroup, timeout: TimeInterval?) -> Bool {
+        guard let timeout else {
+            group.wait()
+            return true
+        }
+        return group.wait(timeout: .now() + max(0, timeout)) == .success
+    }
+
+    private static func terminateProcessTree(_ context: WaitContext) {
+        let pid = context.process.processIdentifier
+        let tree = pid > 0 ? processTree(rootedAt: pid) : []
+        if !context.terminated.isSet {
+            for target in tree.reversed() { kill(target, SIGTERM) }
+        }
+        guard context.processGroup.wait(timeout: .now() + 0.15) == .timedOut else { return }
+        if !context.terminated.isSet {
+            for target in tree.reversed() { kill(target, SIGKILL) }
+            if pid > 0 {
+                for target in processTree(rootedAt: pid).reversed() { kill(target, SIGKILL) }
+            }
+        }
+        _ = context.processGroup.wait(timeout: .now() + 0.15)
+    }
+
+    private static func processTree(rootedAt root: pid_t) -> [pid_t] {
+        var result: [pid_t] = []
+        var visited: Set<pid_t> = []
+        var stack: [pid_t] = [root]
+        while let current = stack.popLast() {
+            guard visited.insert(current).inserted else { continue }
+            result.append(current)
+            for child in directChildren(of: current) where !visited.contains(child) {
+                stack.append(child)
+            }
+        }
+        return result
+    }
+
+    private static func directChildren(of pid: pid_t) -> [pid_t] {
+        let byteCount = proc_listchildpids(pid, nil, 0)
+        guard byteCount > 0 else { return [] }
+        let capacity = Int(byteCount) / MemoryLayout<pid_t>.stride + 16
+        var pids = [pid_t](repeating: 0, count: capacity)
+        let actualBytes = pids.withUnsafeMutableBytes { raw in
+            proc_listchildpids(pid, raw.baseAddress, Int32(raw.count))
+        }
+        guard actualBytes > 0 else { return [] }
+        let count = min(pids.count, Int(actualBytes) / MemoryLayout<pid_t>.stride)
+        return pids.prefix(count).filter { $0 > 0 }
     }
 }

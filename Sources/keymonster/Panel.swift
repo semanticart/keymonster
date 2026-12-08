@@ -28,6 +28,7 @@ final class PanelController {
         }
         host.onHide = { [weak self] in
             self?.previousApp = nil
+            self?.viewModel.didDismiss()
         }
 
         let root = MenuContent(history: history, model: viewModel) { [weak self] item in

@@ -34,6 +34,22 @@ final class SubprocessTests: XCTestCase {
         XCTAssertLessThan(elapsed, 2.0)
     }
 
+    func testBackgroundGrandchildInheritingPipeDoesNotHangAfterParentExits() throws {
+        let start = Date()
+        let output = try Subprocess.run(
+            URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "echo ready; (sleep 5) &"],
+            timeout: 5,
+            captureStdout: true,
+            captureStderr: true
+        )
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertFalse(output.timedOut)
+        XCTAssertEqual(output.status, 0)
+        XCTAssertEqual(String(data: output.stdout, encoding: .utf8), "ready\n")
+        XCTAssertLessThan(elapsed, 2.0)
+    }
+
     func testMissingExecutableThrows() {
         XCTAssertThrowsError(try Subprocess.run(
             URL(fileURLWithPath: "/nonexistent/binary/keymonster"),

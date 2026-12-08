@@ -80,29 +80,15 @@ struct MenuContent: View {
     // MARK: - Left Panel
 
     private var leftPanel: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 3 * uiScale) {
-                    ForEach(model.filteredItems) { item in
-                        CompactHistoryRow(
-                            item: item,
-                            isSelected: item.id == model.selectedID
-                        ) {
-                            activate(item)
-                        }
-                        .id(item.id)
-                    }
-                }
-                .padding(6 * uiScale)
-            }
-            .frame(width: 200 * uiScale)
-            .onChange(of: model.selectedID) { _, id in
-                guard let id else { return }
-                withAnimation(.easeOut(duration: 0.12)) {
-                    proxy.scrollTo(id, anchor: .center)
-                }
+        FinderScrollableList(items: model.filteredItems, selectedID: model.selectedID) { item in
+            CompactHistoryRow(
+                item: item,
+                isSelected: item.id == model.selectedID
+            ) {
+                activate(item)
             }
         }
+        .frame(width: 200 * uiScale)
     }
 
     // MARK: - Right Panel

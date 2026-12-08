@@ -139,4 +139,21 @@ final class ClipStoreTests: XCTestCase {
         let long = String(repeating: "a", count: 500) + "\nsecond"
         XCTAssertEqual(ClipTextPreview.firstLine(of: long, maxCharacters: 200).count, 200)
     }
+
+    func testHistoryClearInvokesOnClearAndFlush() throws {
+        let store = try SQLiteClipStore.inMemory()
+        let history = ClipboardHistory()
+        history.configure(store: store)
+        var cleared = false
+        history.onClear = { cleared = true }
+
+        history.add(.text("hello"))
+        history.flush()
+        history.clear()
+        history.flush()
+
+        XCTAssertTrue(cleared)
+        XCTAssertTrue(history.items.isEmpty)
+        XCTAssertTrue(try store.load().isEmpty)
+    }
 }

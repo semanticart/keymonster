@@ -53,21 +53,32 @@ private struct ScrollViewProbe: NSViewRepresentable {
 
 @MainActor
 private enum DecodedClipImageCache {
-    private static var images: [UUID: NSImage] = [:]
-    private static var order: [UUID] = []
-    private static let limit = 8
+    private static var cache = LRUCache<UUID, NSImage>(capacity: 8)
+    private static var clearObserver: NSObjectProtocol? = NotificationCenter.default.addObserver(
+        forName: ClipboardHistory.didClearNotification,
+        object: nil,
+        queue: .main
+    ) { _ in
+        MainActor.assumeIsolated { cache.removeAll() }
+    }
 
-    static func image(for item: ClipItem, history: ClipboardHistory) -> NSImage? {
-        if let cached = images[item.id] { return cached }
-        guard let data = history.imageData(for: item),
+    static func cachedImage(for id: UUID) -> NSImage? {
+        _ = clearObserver
+        return cache.value(forKey: id)
+    }
+
+    static func store(_ image: NSImage, for id: UUID) {
+        _ = clearObserver
+        cache.set(image, forKey: id)
+    }
+
+    /// Synchronous decode for already-in-memory `.image(data)` clips so headless
+    /// snapshot/screencast rendering draws them on the first pass.
+    static func immediateImage(for item: ClipItem) -> NSImage? {
+        if let cached = cachedImage(for: item.id) { return cached }
+        guard case .image(let data) = item.content,
               let decoded = NSImage(data: data) else { return nil }
-        images[item.id] = decoded
-        order.removeAll { $0 == item.id }
-        order.append(item.id)
-        while order.count > limit {
-            let evicted = order.removeFirst()
-            images.removeValue(forKey: evicted)
-        }
+        store(decoded, for: item.id)
         return decoded
     }
 }
@@ -76,6 +87,8 @@ private struct DetailContent: View {
     let item: ClipItem
     let history: ClipboardHistory
     private static let maxPreviewCharacters = 100_000
+    @State private var asyncImage: NSImage?
+    @State private var imageLoadFailed = false
 
     var body: some View {
         Group {
@@ -87,15 +100,10 @@ private struct DetailContent: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             case .image, .storedImage:
-                if let img = DecodedClipImageCache.image(for: item, history: history) {
-                    Image(nsImage: img)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Text("Unable to load image")
-                        .foregroundStyle(.secondary)
-                }
+                imagePreview
+                    .task(id: item.id) {
+                        await loadStoredImageIfNeeded()
+                    }
             case .fileURLs(let urls):
                 VStack(alignment: .leading, spacing: 4 * uiScale) {
                     ForEach(urls, id: \.self) { url in
@@ -113,10 +121,54 @@ private struct DetailContent: View {
         .padding(14 * uiScale)
     }
 
+    @ViewBuilder
+    private var imagePreview: some View {
+        if let img = DecodedClipImageCache.immediateImage(for: item) ?? asyncImage {
+            Image(nsImage: img)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if imageLoadFailed {
+            Text("Unable to load image")
+                .foregroundStyle(.secondary)
+        } else {
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func loadStoredImageIfNeeded() async {
+        asyncImage = nil
+        imageLoadFailed = false
+        if DecodedClipImageCache.immediateImage(for: item) != nil { return }
+        guard let data = history.imageData(for: item) else {
+            imageLoadFailed = true
+            return
+        }
+        let decoded = await Task.detached(priority: .userInitiated) {
+            NSImage(data: data)
+        }.value
+        guard !Task.isCancelled else { return }
+        if let decoded {
+            DecodedClipImageCache.store(decoded, for: item.id)
+            asyncImage = decoded
+        } else {
+            imageLoadFailed = true
+        }
+    }
+
     private func previewText(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > Self.maxPreviewCharacters else { return trimmed }
-        return String(trimmed.prefix(Self.maxPreviewCharacters))
-            + "\n\n… truncated for preview (\(trimmed.count) characters)"
+        let leadingTrimmed = text.drop(while: \.isWhitespace)
+        var cursor = leadingTrimmed.startIndex
+        var count = 0
+        while cursor < leadingTrimmed.endIndex && count < Self.maxPreviewCharacters {
+            cursor = leadingTrimmed.index(after: cursor)
+            count += 1
+        }
+        if cursor == leadingTrimmed.endIndex {
+            return leadingTrimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return String(leadingTrimmed[..<cursor]) + "\n\n… truncated for preview"
     }
 }

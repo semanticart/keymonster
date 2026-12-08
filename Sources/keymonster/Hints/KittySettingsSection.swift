@@ -7,6 +7,7 @@ import SwiftUI
 struct KittySettingsSection: View {
     @ObservedObject private var settings = AppSettings.shared
     @State private var report: KittyHealth?
+    @State private var refreshTask: Task<Void, Never>?
 
     var body: some View {
         SettingsSection(
@@ -53,13 +54,22 @@ struct KittySettingsSection: View {
             }
         }
         .onAppear { refresh() }
+        .onDisappear {
+            refreshTask?.cancel()
+            refreshTask = nil
+        }
     }
 
     private func refresh() {
+        refreshTask?.cancel()
         report = nil
-        Task.detached {
-            let result = KittyHealth.live()
-            await MainActor.run { report = result }
+        let info = KittyHealth.runningKittyInfo()
+        refreshTask = Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                KittyHealth.live(pid: info.pid, bundleURL: info.bundleURL)
+            }.value
+            guard !Task.isCancelled else { return }
+            report = result
         }
     }
 

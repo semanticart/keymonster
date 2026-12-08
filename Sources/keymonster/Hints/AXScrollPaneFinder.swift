@@ -93,7 +93,6 @@ enum ScrollPaneFilter {
 /// returns every visible scrollable pane, so scroll mode can outline and
 /// drive them. Same bounded breadth-first walk as `AXHintTargetFinder`, whose
 /// plumbing it borrows.
-@MainActor
 enum AXScrollPaneFinder {
     struct Scan {
         let panes: [ScrollPane]
@@ -104,13 +103,25 @@ enum AXScrollPaneFinder {
         let pageURL: URL?
     }
 
+    private struct AsyncPane: Sendable {
+        let element: AXElementBox
+        let frame: CGRect
+        let tracksElement: Bool
+    }
+
+    private struct AsyncScan: Sendable {
+        let panes: [AsyncPane]
+        let windowFrame: CGRect
+        let pageURL: URL?
+    }
+
     private static let maxElements = 3000
     private static let timeBudget: TimeInterval = 0.5
 
-    /// Scans the frontmost app, or `app` when given — the escape hatch the
-    /// debug `scrollscan` command uses to exercise this exact code path
-    /// against an app that isn't frontmost.
-    static func scan(of chosenApp: NSRunningApplication? = nil) -> Scan? {
+    @MainActor
+    private static func prepareWindow(
+        of chosenApp: NSRunningApplication?
+    ) -> (window: AXElementBox, windowFrame: CGRect)? {
         guard let app = chosenApp ?? NSWorkspace.shared.frontmostApplication,
               let axApp = AXClient.application(app) else { return nil }
 
@@ -123,11 +134,53 @@ enum AXScrollPaneFinder {
             log.info("no focused window for \(app.bundleIdentifier ?? "?")")
             return nil
         }
+        return (AXElementBox(element: window), windowFrame)
+    }
 
+    /// Scans the frontmost app, or `app` when given — the escape hatch the
+    /// debug `scrollscan` command uses to exercise this exact code path
+    /// against an app that isn't frontmost.
+    @MainActor
+    static func scan(of chosenApp: NSRunningApplication? = nil) -> Scan? {
+        guard let setup = prepareWindow(of: chosenApp) else { return nil }
+        let result = performWalk(window: setup.window.element, windowFrame: setup.windowFrame)
+        return Scan(
+            panes: result.panes.map {
+                ScrollPane(element: $0.element.element, frame: $0.frame, tracksElement: $0.tracksElement)
+            },
+            windowFrame: result.windowFrame,
+            pageURL: result.pageURL
+        )
+    }
+
+    @MainActor
+    static func scanAsync(of chosenApp: NSRunningApplication? = nil) async -> Scan? {
+        guard let setup = prepareWindow(of: chosenApp) else { return nil }
+        let result = await Task.detached(priority: .userInitiated) {
+            performWalk(
+                window: setup.window.element,
+                windowFrame: setup.windowFrame,
+                shouldStop: { Task.isCancelled }
+            )
+        }.value
+        guard !Task.isCancelled else { return nil }
+        return Scan(
+            panes: result.panes.map {
+                ScrollPane(element: $0.element.element, frame: $0.frame, tracksElement: $0.tracksElement)
+            },
+            windowFrame: result.windowFrame,
+            pageURL: result.pageURL
+        )
+    }
+
+    private static func performWalk(
+        window: AXUIElement, windowFrame: CGRect, shouldStop: () -> Bool = { false }
+    ) -> AsyncScan {
         let start = Date()
         let deadline = start.addingTimeInterval(timeBudget)
-        var panes: [ScrollPane] = []
+        var panes: [AsyncPane] = []
         var seenFrames: Set<String> = []
+        var visited: Set<AXElementRef> = []
         // Each entry remembers the visible rect of its nearest pane ancestor,
         // so a nested candidate can be recognized as the same scroller seen
         // twice (see `ScrollPaneFilter.isRedundant`).
@@ -135,9 +188,10 @@ enum AXScrollPaneFinder {
         var head = 0
         var pageURL: URL?
 
-        while head < queue.count, head < maxElements, Date() < deadline {
+        while head < queue.count, head < maxElements, Date() < deadline, !shouldStop() {
             let (element, paneAbove) = queue[head]
             head += 1
+            guard visited.insert(AXElementRef(element: element)).inserted else { continue }
 
             let values = AXClient.attributes(of: element, [
                 kAXRoleAttribute as String,
@@ -159,7 +213,13 @@ enum AXScrollPaneFinder {
                 element, read: read, bounds: ScanBounds(windowFrame: windowFrame, deadline: deadline),
                 paneAbove: paneAbove, seenFrames: &seenFrames
             )
-            if let pane = vetted?.pane { panes.append(pane) }
+            if let pane = vetted?.pane {
+                panes.append(AsyncPane(
+                    element: AXElementBox(element: pane.element),
+                    frame: pane.frame,
+                    tracksElement: pane.tracksElement
+                ))
+            }
 
             // Skip subtrees that are provably outside the window; recurse into
             // everything else, including elements that report no frame at all.
@@ -172,7 +232,7 @@ enum AXScrollPaneFinder {
         }
 
         log.debug("scanned \(head) elements, found \(panes.count) scroll pane(s)")
-        return Scan(panes: panes, windowFrame: windowFrame, pageURL: pageURL)
+        return AsyncScan(panes: panes, windowFrame: windowFrame, pageURL: pageURL)
     }
 
     /// One element's attributes, fetched in a single IPC round trip.
@@ -268,6 +328,7 @@ enum AXScrollPaneFinder {
     /// The pane's current frame, re-read from the live tree — nil once the
     /// element has left the screen (its view was torn down or the window
     /// closed), which tells scroll mode to stand down.
+    @MainActor
     static func currentFrame(of pane: ScrollPane) -> CGRect? {
         guard pane.tracksElement else {
             return AXClient.frame(of: pane.element) == nil ? nil : pane.frame

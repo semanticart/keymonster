@@ -69,7 +69,9 @@ final class HintKeyClassifierTests: XCTestCase {
             classifier.classify(keyEvent("A", keyCode: 0, modifiers: .shift)),
             .letter("A", shifted: true)
         )
-        // Control keys (Tab) still aren't input, even raw.
+        // Control keys (Tab) and AppKit function keys (arrows, F-keys) still aren't input, even raw.
         XCTAssertNil(classifier.classify(keyEvent("\t", keyCode: 48)))
+        XCTAssertNil(classifier.classify(keyEvent("\u{F700}", keyCode: 126)))
+        XCTAssertNil(classifier.classify(keyEvent("\u{7F}", keyCode: 117)))
     }
 }

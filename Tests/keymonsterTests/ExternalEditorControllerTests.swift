@@ -209,7 +209,7 @@ final class ExternalEditorControllerTests: XCTestCase {
         final class EditorBox: @unchecked Sendable { var path: String; init(_ path: String) { self.path = path } }
         let currentEditor = EditorBox(slowEditor.path)
         var dependencies = makeDependencies(field, editor: "")
-        dependencies.editorCommand = { currentEditor.path }
+        dependencies.runner.editorCommand = { currentEditor.path }
         let controller = ExternalEditorController(dependencies: dependencies)
         controller.reportFailure = { field.failures.append($0) }
 
@@ -281,16 +281,16 @@ final class ExternalEditorControllerTests: XCTestCase {
         dependencies.replaceAllByPasting = { field.pastes.append($0) }
         dependencies.leaveOnClipboard = { field.clipboard.append($0) }
         dependencies.frontmostApplication = { nil }
-        dependencies.editorCommand = { editor }
-        dependencies.editorTerminal = { terminal }
-        dependencies.quitTerminalWhenDone = { quitTerminal }
-        dependencies.terminalAppURL = { URL(fileURLWithPath: "/Applications/\($0).app") }
-        dependencies.openTerminal = { launch, _, scriptPath in
+        dependencies.runner.editorCommand = { editor }
+        dependencies.runner.editorTerminal = { terminal }
+        dependencies.runner.quitTerminalWhenDone = { quitTerminal }
+        dependencies.runner.terminalAppURL = { URL(fileURLWithPath: "/Applications/\($0).app") }
+        dependencies.runner.openTerminal = { launch, _, scriptPath in
             guard let host else { throw NSError(domain: "test", code: 1) }
             return host.open(launch, scriptPath: scriptPath)
         }
         let home = directory.path
-        dependencies.loginEnvironment = { ["PATH": "/usr/bin:/bin", "HOME": home] }
+        dependencies.runner.loginEnvironment = { ["PATH": "/usr/bin:/bin", "HOME": home] }
         return dependencies
     }
 

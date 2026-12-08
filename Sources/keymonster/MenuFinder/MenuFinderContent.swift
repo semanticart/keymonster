@@ -66,24 +66,10 @@ struct MenuFinderContent: View {
     }
 
     private var list: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 3 * uiScale) {
-                    ForEach(model.filteredItems) { item in
-                        MenuItemRow(item: item, isSelected: item.id == model.selectedID) {
-                            model.selectedID = item.id
-                            onActivate(item)
-                        }
-                        .id(item.id)
-                    }
-                }
-                .padding(6 * uiScale)
-            }
-            .onChange(of: model.selectedID) { _, id in
-                guard let id else { return }
-                withAnimation(.easeOut(duration: 0.12)) {
-                    proxy.scrollTo(id, anchor: .center)
-                }
+        FinderScrollableList(items: model.filteredItems, selectedID: model.selectedID) { item in
+            MenuItemRow(item: item, isSelected: item.id == model.selectedID) {
+                model.selectedID = item.id
+                onActivate(item)
             }
         }
     }

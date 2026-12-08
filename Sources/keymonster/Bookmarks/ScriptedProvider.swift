@@ -147,7 +147,8 @@ enum ProviderStore {
             .filter { $0.pathExtension == "js" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
             .map { file in
-                let values = try? file.resourceValues(forKeys: Set(keys))
+                let resolved = file.resolvingSymlinksInPath()
+                let values = try? resolved.resourceValues(forKeys: Set(keys))
                 let mtime = values?.contentModificationDate?.timeIntervalSinceReferenceDate ?? -1
                 let size = values?.fileSize ?? -1
                 return "\(file.lastPathComponent):\(mtime):\(size)"

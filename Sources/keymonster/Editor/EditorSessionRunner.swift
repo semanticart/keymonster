@@ -9,12 +9,16 @@ private let log = Logger(subsystem: "keymonster", category: "editor.runner")
 @MainActor
 final class EditorSessionRunner {
     struct Environment {
-        var editorCommand: @MainActor () -> String
-        var editorTerminal: @MainActor () -> AppRef?
-        var quitTerminalWhenDone: @MainActor () -> Bool
-        var terminalAppURL: @MainActor (String) -> URL?
-        var openTerminal: @MainActor (TerminalLaunch, URL, String) async throws -> TerminalInstance?
-        var loginEnvironment: @Sendable () -> [String: String]
+        var editorCommand: @MainActor () -> String = { AppSettings.shared.editorCommand }
+        var editorTerminal: @MainActor () -> AppRef? = { AppSettings.shared.editorTerminal }
+        var quitTerminalWhenDone: @MainActor () -> Bool = { AppSettings.shared.quitEditorTerminal }
+        var terminalAppURL: @MainActor (String) -> URL? = {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
+        }
+        var openTerminal: @MainActor (TerminalLaunch, URL, String) async throws -> TerminalInstance? = {
+            try await TerminalOpener.open($0, app: $1, script: $2)
+        }
+        var loginEnvironment: @Sendable () -> [String: String] = { LoginShellEnvironment.cached() }
     }
 
     enum Outcome: Equatable {
@@ -28,6 +32,7 @@ final class EditorSessionRunner {
         let logTag: String
         let targetFile: URL
         let tempDirectory: URL
+        let startedAt = Date()
         let onComplete: @MainActor (Outcome) -> Void
         var poll: Timer?
         var terminal: TerminalInstance?
@@ -45,6 +50,7 @@ final class EditorSessionRunner {
         }
 
         var statusFile: URL { tempDirectory.appendingPathComponent("status") }
+        var pidFile: URL { tempDirectory.appendingPathComponent("pid") }
         var scriptFile: URL { tempDirectory.appendingPathComponent(EditorWrapperScript.fileName) }
     }
 
@@ -54,6 +60,8 @@ final class EditorSessionRunner {
 
     private let pollInterval: TimeInterval = 0.25
     var terminalQuitDelay: TimeInterval = 0.5
+    /// Max wait for a `.document` terminal to start running the wrapper before assuming launch was cancelled.
+    var documentLaunchTimeout: TimeInterval = 30
 
     var isActive: Bool { session != nil }
 
@@ -131,7 +139,8 @@ final class EditorSessionRunner {
             editor: editor,
             textFile: session.targetFile.path,
             statusFile: session.statusFile.path,
-            path: shellEnv["PATH"]
+            path: shellEnv["PATH"],
+            pidFile: session.pidFile.path
         )
         do {
             try Self.writePrivateFile(script, to: session.scriptFile, permissions: 0o700)
@@ -189,6 +198,7 @@ final class EditorSessionRunner {
 
     private func pollForStatus(_ id: UUID) {
         guard let session, session.id == id else { return }
+        let launchTimeout = documentLaunchTimeout
         let timer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let session = self.session, session.id == id else {
@@ -198,6 +208,18 @@ final class EditorSessionRunner {
                     self.finish(id, outcome: .completed(status: status, stderr: ""))
                 } else if session.terminal?.isTerminated == true {
                     self.finish(id, outcome: .terminalClosed)
+                } else if session.terminal == nil {
+                    if let pid = Self.readPID(at: session.pidFile.path) {
+                        if kill(pid, 0) != 0 && errno == ESRCH {
+                            if let status = Self.readStatus(at: session.statusFile.path) {
+                                self.finish(id, outcome: .completed(status: status, stderr: ""))
+                            } else {
+                                self.finish(id, outcome: .terminalClosed)
+                            }
+                        }
+                    } else if Date().timeIntervalSince(session.startedAt) >= launchTimeout {
+                        self.finish(id, outcome: .terminalClosed)
+                    }
                 }
             }
         }
@@ -294,5 +316,11 @@ extension EditorSessionRunner {
     private nonisolated static func readStatus(at path: String) -> Int32? {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
         return Int32(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private nonisolated static func readPID(at path: String) -> pid_t? {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        guard let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0 else { return nil }
+        return pid
     }
 }

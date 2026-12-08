@@ -115,13 +115,36 @@ enum TmuxPanes {
 }
 
 /// Splits scroll mode's one kitty pane into the tmux panes inside it.
-@MainActor
 enum KittyTmuxScroll {
-    /// The tmux panes' frames (active first) inside the frontmost kitty
-    /// window, or nil when kitty isn't running tmux there (or can't be asked).
-    static func frames(in app: NSRunningApplication, textArea: CGRect) -> [CGRect]? {
-        guard app.bundleIdentifier == KittyRemote.bundleID,
-              let kitty = KittyRemote.runner(for: app),
+    @MainActor
+    static func framesAsync(in app: NSRunningApplication, textArea: CGRect) async -> [CGRect]? {
+        guard app.bundleIdentifier == KittyRemote.bundleID else { return nil }
+        let pid = app.processIdentifier
+        let bundleURL = app.bundleURL
+        let executableURL = app.executableURL
+        let scale = KittyPadding.backingScale(at: textArea)
+        return await Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return nil }
+            return frames(
+                pid: pid,
+                bundleURL: bundleURL,
+                executableURL: executableURL,
+                textArea: textArea,
+                backingScale: scale
+            )
+        }.value
+    }
+
+    /// The tmux panes' frames (active first) inside the kitty window, or nil
+    /// when kitty isn't running tmux there (or can't be asked).
+    static func frames(
+        pid: pid_t,
+        bundleURL: URL?,
+        executableURL: URL?,
+        textArea: CGRect,
+        backingScale: CGFloat?
+    ) -> [CGRect]? {
+        guard let kitty = KittyRemote.runner(pid: pid, bundleURL: bundleURL),
               let listing = kitty(["ls"]),
               let window = KittyRemote.focusedWindowInfo(inLS: listing),
               !window.foregroundPIDs.isEmpty,
@@ -129,7 +152,13 @@ enum KittyTmuxScroll {
               let panes = TmuxPanes.panes(foregroundPIDs: window.foregroundPIDs, run: tmux) else {
             return nil
         }
-        let padding = KittyPadding.of(app, frame: textArea, foregroundPIDs: window.foregroundPIDs)
+        let padding = KittyPadding.of(
+            pid: pid,
+            executableURL: executableURL,
+            frame: textArea,
+            foregroundPIDs: window.foregroundPIDs,
+            backingScale: backingScale
+        )
         let grid = TerminalGrid(frame: padding.inset(textArea), columns: window.columns, lines: window.lines)
         let frames = TmuxPanes.frames(of: panes, in: grid)
         log.debug("tmux panes: \(frames.count)")

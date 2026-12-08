@@ -289,6 +289,7 @@ private struct FocusShortcutRow: View {
     @Binding var entry: AppShortcut
     let isConflicting: Bool
     let onRemove: () -> Void
+    @ObservedObject private var settings = AppSettings.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -305,6 +306,9 @@ private struct FocusShortcutRow: View {
 
             if isConflicting {
                 ConflictWarning()
+            } else if let shortcut = entry.shortcut, !entry.apps.isEmpty,
+                      settings.failedHotkeys.contains(shortcut) {
+                RegistrationFailureWarning()
             }
 
             if entry.apps.isEmpty {

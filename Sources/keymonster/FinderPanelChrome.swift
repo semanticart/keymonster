@@ -125,3 +125,45 @@ struct FinderSelectableRow<Label: View>: View {
         }
     }
 }
+
+/// Pure wrapping selection navigation shared across all three finder view models.
+enum FinderSelection {
+    static func moved<Item: Identifiable>(
+        selectedID: Item.ID?, in items: [Item], by delta: Int
+    ) -> Item.ID? {
+        guard !items.isEmpty else { return nil }
+        if let id = selectedID, let index = items.firstIndex(where: { $0.id == id }) {
+            let count = items.count
+            let next = ((index + delta) % count + count) % count
+            return items[next].id
+        }
+        return delta >= 0 ? items.first?.id : items.last?.id
+    }
+}
+
+/// Shared scroll-to-selection list container used by all three finder panels.
+struct FinderScrollableList<Item: Identifiable, Row: View>: View {
+    let items: [Item]
+    let selectedID: Item.ID?
+    @ViewBuilder let row: (Item) -> Row
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 3 * uiScale) {
+                    ForEach(items) { item in
+                        row(item)
+                            .id(item.id)
+                    }
+                }
+                .padding(6 * uiScale)
+            }
+            .onChange(of: selectedID) { _, id in
+                guard let id else { return }
+                withAnimation(.easeOut(duration: 0.12)) {
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            }
+        }
+    }
+}

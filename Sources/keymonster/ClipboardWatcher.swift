@@ -30,12 +30,15 @@ final class ClipboardWatcher {
     }
 
     func start(interval: TimeInterval = 0.4) {
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        stop()
+        let scheduled = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             // scheduledTimer fires on the main run loop, so we're on the main actor.
             MainActor.assumeIsolated {
                 self?.poll()
             }
         }
+        scheduled.tolerance = min(0.1, interval * 0.25)
+        timer = scheduled
     }
 
     func stop() {

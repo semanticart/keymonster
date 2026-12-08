@@ -19,8 +19,7 @@ enum WindowCapture {
         if CGPreflightScreenCaptureAccess() { return true }
         if !didPrompt {
             didPrompt = true
-            log.info("no Screen Recording permission; resetting TCC row and prompting")
-            resetTCCRow()
+            log.info("no Screen Recording permission; prompting")
             return CGRequestScreenCaptureAccess()
         }
         // Deferred: callers sit mid-keystroke handling, and runModal would
@@ -29,35 +28,16 @@ enum WindowCapture {
         return false
     }
 
-    /// An image of `bounds` (global display coordinates, top-left origin — the
+    /// Captures `bounds` (global display coordinates, top-left origin — the
     /// same space AX frames are in) showing what's beneath `window`, so the
     /// overlay's own badges never appear in the shot. Gate with
     /// `ensureAccess()` first; without permission (or if capture fails) this
     /// returns nil. Asynchronous: ScreenCaptureKit has no blocking capture.
     @MainActor
-    static func below(_ window: NSWindow?, bounds: CGRect) async -> CGImage? {
+    static func below(_ window: NSWindow?, bounds: CGRect) async -> ScreenGrab.Capture? {
         guard CGPreflightScreenCaptureAccess() else { return nil }
         guard let window, window.windowNumber > 0 else { return nil }
-        return await ScreenGrab.image(of: bounds, excluding: CGWindowID(window.windowNumber))
-    }
-
-    /// Delete our Screen Recording row from the TCC database so the system
-    /// prompt can appear again: TCC suppresses the dialog forever once a
-    /// denied (or stale, e.g. after a re-sign) row exists — safe, since
-    /// preflight just said it grants nothing. Runs the user-level `tccutil`
-    /// (no sudo needed for this service); a dev build with no bundle
-    /// identifier has no row to clear, so this is a no-op there.
-    private static func resetTCCRow() {
-        guard let bundleID = Bundle.main.bundleIdentifier else { return }
-        let reset = Process()
-        reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        reset.arguments = ["reset", "ScreenCapture", bundleID]
-        do {
-            try reset.run()
-            reset.waitUntilExit()
-        } catch {
-            log.error("tccutil reset failed: \(error)")
-        }
+        return await ScreenGrab.capture(of: bounds, excluding: CGWindowID(window.windowNumber))
     }
 
     @MainActor

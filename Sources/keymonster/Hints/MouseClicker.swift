@@ -58,6 +58,9 @@ enum MouseClicker {
                 mouseEventSource: source, mouseType: kind,
                 mouseCursorPosition: point, mouseButton: cgButton
             )
+            // Clear held modifier keys (e.g. Shift used to flip left↔right click)
+            // so the target receives a clean click instead of Shift+Click.
+            event?.flags = []
             event?.setIntegerValueField(.mouseEventClickState, value: 1)
             event?.post(tap: .cghidEventTap)
         }

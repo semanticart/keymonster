@@ -183,7 +183,13 @@ enum ShellQuote {
 enum EditorWrapperScript {
     static let fileName = "edit.command"
 
-    static func render(editor: String, textFile: String, statusFile: String, path: String?) -> String {
+    static func render(
+        editor: String,
+        textFile: String,
+        statusFile: String,
+        path: String?,
+        pidFile: String? = nil
+    ) -> String {
         let quotedStatus = ShellQuote.single(statusFile)
         let quotedTmp = ShellQuote.single(statusFile + ".tmp")
         var lines = [
@@ -195,13 +201,19 @@ enum EditorWrapperScript {
         if let path, !path.isEmpty {
             lines.append("export PATH=\(ShellQuote.single(path))")
         }
+        if let pidFile {
+            lines.append("printf '%s\\n' \"$$\" > \(ShellQuote.single(pidFile))")
+        }
         lines.append(contentsOf: [
             "write_status() {",
             "  if [ ! -e \(quotedStatus) ]; then",
             "    printf '%s\\n' \"$1\" > \(quotedTmp) && /bin/mv -f \(quotedTmp) \(quotedStatus)",
             "  fi",
             "}",
-            "trap 'write_status 130; exit 130' HUP INT TERM",
+            // Trap HUP/TERM (terminal closed/killed) without trapping INT: interactive
+            // editors like vim handle Ctrl-C themselves, and a queued shell INT trap
+            // would overwrite exit 0 with 130 after `:wq`.
+            "trap 'write_status 130; exit 130' HUP TERM",
             "\(editor) \(ShellQuote.single(textFile))",
             "status=$?",
             "write_status \"$status\"",

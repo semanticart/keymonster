@@ -1,6 +1,26 @@
 import AppKit
 import ApplicationServices
 
+/// Hashable wrapper around `AXUIElement` using `CFHash`/`CFEqual` for cycle
+/// detection during accessibility tree walks.
+struct AXElementRef: Hashable {
+    let element: AXUIElement
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(CFHash(element))
+    }
+
+    static func == (lhs: AXElementRef, rhs: AXElementRef) -> Bool {
+        CFEqual(lhs.element, rhs.element)
+    }
+}
+
+/// Transfers an `AXUIElement` handle across concurrency boundaries (`AXUIElement`
+/// IPC functions are thread-safe).
+struct AXElementBox: @unchecked Sendable {
+    let element: AXUIElement
+}
+
 /// Shared accessibility IPC helpers with consistent messaging timeouts,
 /// finite-frame validation, and self-process guards so no caller deadlocks
 /// against Key Monster's own UI or hangs for macOS's 6-second default timeout.

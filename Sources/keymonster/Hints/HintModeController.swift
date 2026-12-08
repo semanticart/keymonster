@@ -38,7 +38,7 @@ final class HintModeController {
     private var pendingButton: MouseClicker.Button?
     private var activationGeneration = 0
 
-    var isActive: Bool { session != nil }
+    var isActive: Bool { session != nil || scanTask != nil || noticeTask != nil }
 
     /// The user's file-path script, from Settings; injectable for tests.
     var filePathScript: String { AppSettings.shared.filePathScript.trimmingCharacters(in: .whitespaces) }
@@ -100,6 +100,11 @@ final class HintModeController {
         scan: AXHintTargetFinder.Scan?,
         terminal: KittyLinkScanner.Outcome
     ) {
+        if let frontmost,
+           NSWorkspace.shared.frontmostApplication?.processIdentifier != frontmost.processIdentifier {
+            log.debug("hint scan dropped: frontmost app changed")
+            return
+        }
         let found = (scan?.targets ?? []) + terminal.targets
         guard let windowFrame = scan?.windowFrame, !found.isEmpty else {
             log.info("no hint targets in the frontmost window")

@@ -111,19 +111,27 @@ struct KittyPadding: Equatable {
     /// The padding of the running kitty `app`'s window whose text area is
     /// `frame`: the config's, corrected by measuring the window when a tty of
     /// its foreground group can be read.
+    @MainActor
     static func of(_ app: NSRunningApplication, frame: CGRect, foregroundPIDs: [Int]) -> KittyPadding {
-        of(pid: app.processIdentifier, executableURL: app.executableURL, frame: frame, foregroundPIDs: foregroundPIDs)
+        of(
+            pid: app.processIdentifier,
+            executableURL: app.executableURL,
+            frame: frame,
+            foregroundPIDs: foregroundPIDs,
+            backingScale: backingScale(at: frame)
+        )
     }
 
     static func of(
         pid: pid_t,
         executableURL: URL?,
         frame: CGRect,
-        foregroundPIDs: [Int]
+        foregroundPIDs: [Int],
+        backingScale: CGFloat?
     ) -> KittyPadding {
         let config = configured(pid: pid, executableURL: executableURL)
         guard let cells = cellAreaInPixels(foregroundPIDs: foregroundPIDs),
-              let scale = backingScale(at: frame) else {
+              let scale = backingScale else {
             log.debug("kitty padding: not measurable; using the config's")
             return config
         }
@@ -147,7 +155,7 @@ struct KittyPadding: Equatable {
     static func configured(
         pid: pid_t,
         configSignature: String,
-        compute: () -> KittyPadding
+        compute: () -> KittyPadding?
     ) -> KittyPadding {
         cacheLock.lock()
         let cached = configCache[pid]
@@ -155,7 +163,7 @@ struct KittyPadding: Equatable {
         if let cached, cached.signature == configSignature {
             return cached.padding
         }
-        let padding = compute()
+        guard let padding = compute() else { return .zero }
         cacheLock.lock()
         configCache[pid] = (signature: configSignature, padding: padding)
         cacheLock.unlock()
@@ -196,7 +204,7 @@ struct KittyPadding: Equatable {
                   ),
                   let padding = parse(data) else {
                 log.error("couldn't read kitty's window padding; assuming none")
-                return .zero
+                return nil
             }
             return padding
         }
@@ -204,7 +212,8 @@ struct KittyPadding: Equatable {
 
     /// Backing scale of the screen holding the center of `frame` (AX
     /// coordinates: global, origin top-left of the primary screen).
-    private static func backingScale(at frame: CGRect) -> CGFloat? {
+    @MainActor
+    static func backingScale(at frame: CGRect) -> CGFloat? {
         guard let primary = NSScreen.screens.first else { return nil }
         let center = CGPoint(x: frame.midX, y: primary.frame.height - frame.midY)
         return (NSScreen.screens.first { $0.frame.contains(center) } ?? primary).backingScaleFactor
@@ -250,10 +259,13 @@ struct KittyPadding: Equatable {
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [] }
         var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return [] }
-        let argc = Int(buffer.prefix(4).withUnsafeBytes { $0.load(as: Int32.self) })
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0,
+              size > MemoryLayout<Int32>.size else { return [] }
+        let argc = Int(buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+        guard argc >= 0 else { return [] }
         var parts = buffer[4..<size].split(separator: 0, omittingEmptySubsequences: false)
             .map { String(bytes: $0, encoding: .utf8) ?? "" }
+        guard !parts.isEmpty else { return [] }
         parts.removeFirst()  // executable path
         while parts.first?.isEmpty == true { parts.removeFirst() }
         return Array(parts.prefix(argc))

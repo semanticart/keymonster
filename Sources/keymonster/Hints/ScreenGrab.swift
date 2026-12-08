@@ -1,5 +1,8 @@
 import AppKit
 import ScreenCaptureKit
+import os.log
+
+private let log = Logger(subsystem: "keymonster", category: "hints.capture")
 
 /// Where on which display a global-coordinate rect should be captured.
 struct CapturePlan: Equatable {
@@ -31,39 +34,70 @@ enum CaptureGeometry {
             source: best.clipped.offsetBy(dx: -frame.origin.x, dy: -frame.origin.y)
         )
     }
+
+    /// Maps a clipped `capturedBounds` onto the corresponding sub-rect inside
+    /// `targetRect` (where `requestedBounds` maps to `targetRect`) so edge-clipped
+    /// captures never stretch across the unclipped target rect.
+    static func imageDrawRect(
+        capturedBounds: CGRect, requestedBounds: CGRect, targetRect: CGRect
+    ) -> CGRect {
+        guard requestedBounds.width > 0, requestedBounds.height > 0 else { return targetRect }
+        let scaleX = targetRect.width / requestedBounds.width
+        let scaleY = targetRect.height / requestedBounds.height
+        return CGRect(
+            x: targetRect.minX + (capturedBounds.minX - requestedBounds.minX) * scaleX,
+            y: targetRect.minY + (capturedBounds.minY - requestedBounds.minY) * scaleY,
+            width: capturedBounds.width * scaleX,
+            height: capturedBounds.height * scaleY
+        )
+    }
 }
 
 /// Screenshots a screen region with ScreenCaptureKit. Needs Screen Recording
 /// permission; without it (or on any failure) every call yields nil.
 enum ScreenGrab {
-    /// An image of `bounds` (global top-left coordinates, like AX frames) at
-    /// the display's native pixel density, leaving out the window numbered
-    /// `excluding` — typically our own overlay, so its badges never appear in
-    /// the shot.
-    static func image(of bounds: CGRect, excluding windowID: CGWindowID?) async -> CGImage? {
+    struct Capture: @unchecked Sendable {
+        let image: CGImage
+        /// Global top-left (AX) rect actually represented by `image`.
+        let capturedBounds: CGRect
+    }
+
+    static func capture(of bounds: CGRect, excluding windowID: CGWindowID?) async -> Capture? {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(
                 false, onScreenWindowsOnly: true
             )
-            guard let plan = CaptureGeometry.plan(
-                bounds: bounds, displays: content.displays.map(\.frame)
-            ) else { return nil }
+            let displayFrames = content.displays.map(\.frame)
+            guard let plan = CaptureGeometry.plan(bounds: bounds, displays: displayFrames) else {
+                return nil
+            }
+            let display = content.displays[plan.displayIndex]
             let skipped = content.windows.filter { $0.windowID == windowID }
-            let filter = SCContentFilter(
-                display: content.displays[plan.displayIndex], excludingWindows: skipped
-            )
+            let filter = SCContentFilter(display: display, excludingWindows: skipped)
             let config = SCStreamConfiguration()
             config.sourceRect = plan.source
             let scale = CGFloat(filter.pointPixelScale)
             config.width = max(1, Int((plan.source.width * scale).rounded()))
             config.height = max(1, Int((plan.source.height * scale).rounded()))
             config.showsCursor = false
-            return try await SCScreenshotManager.captureImage(
+            let image = try await SCScreenshotManager.captureImage(
                 contentFilter: filter, configuration: config
             )
+            let displayFrame = displayFrames[plan.displayIndex]
+            let capturedBounds = plan.source.offsetBy(dx: displayFrame.minX, dy: displayFrame.minY)
+            return Capture(image: image, capturedBounds: capturedBounds)
         } catch {
+            log.error("ScreenCaptureKit capture failed: \(error.localizedDescription, privacy: .public)")
             return nil
         }
+    }
+
+    /// An image of `bounds` (global top-left coordinates, like AX frames) at
+    /// the display's native pixel density, leaving out the window numbered
+    /// `excluding` — typically our own overlay, so its badges never appear in
+    /// the shot.
+    static func image(of bounds: CGRect, excluding windowID: CGWindowID?) async -> CGImage? {
+        await capture(of: bounds, excluding: windowID)?.image
     }
 
     /// Blocking variant for synchronous debug tooling with no run loop to

@@ -37,13 +37,15 @@ final class HistoryViewModel: ObservableObject {
 
     let history: ClipboardHistory
     private var cancellable: AnyCancellable?
+    private var isPresented = true
 
     init(history: ClipboardHistory) {
         self.history = history
         self.filteredItems = Self.filter(history.items, query: searchText)
-        // Keep filteredItems and selection valid as items are added, removed, or cleared.
+        // Keep filteredItems and selection valid as items are added, removed, or cleared
+        // while the panel is presented.
         cancellable = history.$items.dropFirst().sink { [weak self] newItems in
-            guard let self else { return }
+            guard let self, self.isPresented else { return }
             self.refreshFiltered(items: newItems)
             self.revalidateSelection()
         }
@@ -59,22 +61,23 @@ final class HistoryViewModel: ObservableObject {
     /// Reset to search mode with the first item highlighted, and ask the view to
     /// focus the search field. Call this whenever the panel is shown.
     func prepareForPresentation() {
+        isPresented = true
         searchText = ""
         focusBump &+= 1
     }
 
-    /// Move the highlight by `delta` rows through the filtered list, clamped to
+    /// Pause filtering updates and clear any stale query while the panel is hidden.
+    func didDismiss() {
+        isPresented = false
+        if !searchText.isEmpty {
+            searchText = ""
+        }
+    }
+
+    /// Move the highlight by `delta` rows through the filtered list, wrapping at
     /// the ends. A positive delta moves toward older items.
     func moveSelection(by delta: Int) {
-        let items = filteredItems
-        guard !items.isEmpty else { selectedID = nil; return }
-        if let id = selectedID, let index = items.firstIndex(where: { $0.id == id }) {
-            let count = items.count
-            let next = ((index + delta) % count + count) % count // wrap around
-            selectedID = items[next].id
-        } else {
-            selectedID = delta >= 0 ? items.first?.id : items.last?.id
-        }
+        selectedID = FinderSelection.moved(selectedID: selectedID, in: filteredItems, by: delta)
     }
 
     /// Copy the highlighted item to the pasteboard. Returns whether anything was

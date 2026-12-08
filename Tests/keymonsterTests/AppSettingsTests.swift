@@ -186,6 +186,24 @@ final class AppSettingsTests: XCTestCase {
         // Transient recording state, not user data: a fresh instance never sees it.
         XCTAssertFalse(AppSettings(defaults: defaults).suspendHotkeys)
     }
+
+    func testLaunchAtLoginFailureRevertsWithoutInfiniteRecursion() {
+        struct RegisterError: Error {}
+        var calls = 0
+        let settings = AppSettings(
+            defaults: defaults,
+            initialLaunchAtLogin: false,
+            setLaunchAtLogin: { _ in
+                calls += 1
+                throw RegisterError()
+            }
+        )
+
+        settings.launchAtLogin = true
+
+        XCTAssertFalse(settings.launchAtLogin)
+        XCTAssertEqual(calls, 1)
+    }
 }
 
 @MainActor

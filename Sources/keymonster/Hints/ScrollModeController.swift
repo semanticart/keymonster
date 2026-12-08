@@ -37,10 +37,13 @@ final class ScrollModeController {
     private let keyInput = HintKeyPanel()
     private let scroller = SmoothScroller()
     private var phase: Phase = .inactive
+    private var scanTask: Task<Void, Never>?
+    private var activationGeneration = 0
     private var lastOutlineRefresh: Date = .distantPast
     private let outlineRefreshInterval: TimeInterval = 0.2
 
     var isActive: Bool {
+        if scanTask != nil { return true }
         if case .inactive = phase { return false }
         return true
     }
@@ -65,11 +68,33 @@ final class ScrollModeController {
 
     private func activate() {
         guard Paster.isTrusted else { Paster.requestAccess(); return }
-        guard let scan = AXScrollPaneFinder.scan() else {
-            NSSound.beep()
-            return
+        scanTask?.cancel()
+        activationGeneration &+= 1
+        let gen = activationGeneration
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let frontmostPID = frontmost?.processIdentifier
+
+        scanTask = Task { @MainActor [weak self] in
+            guard let scan = await AXScrollPaneFinder.scanAsync() else {
+                guard let self, !Task.isCancelled, self.activationGeneration == gen else { return }
+                self.scanTask = nil
+                NSSound.beep()
+                return
+            }
+            guard let self, !Task.isCancelled, self.activationGeneration == gen else { return }
+            let all = await self.tmuxAimed(scan.panes, windowFrame: scan.windowFrame, frontmost: frontmost)
+            guard !Task.isCancelled, self.activationGeneration == gen else { return }
+            self.scanTask = nil
+            if let frontmostPID,
+               NSWorkspace.shared.frontmostApplication?.processIdentifier != frontmostPID {
+                log.debug("scroll scan dropped: frontmost app changed")
+                return
+            }
+            self.finishActivation(scan: scan, all: all)
         }
-        let all = tmuxAimed(scan.panes)
+    }
+
+    private func finishActivation(scan: AXScrollPaneFinder.Scan, all: [ScrollPane]) {
         let panes = ScrollDomainRule.resolve(
             panes: all, pageURL: scan.pageURL,
             rules: settings.largestScrollDomains, windowFrame: scan.windowFrame
@@ -96,14 +121,21 @@ final class ScrollModeController {
     /// into the tmux panes, active first, and let the usual pick aim at one.
     /// Tmux then hands the wheel to the program in it (or its own copy-mode,
     /// per the user's bindings); we only aim.
-    private func tmuxAimed(_ panes: [ScrollPane]) -> [ScrollPane] {
-        guard let app = NSWorkspace.shared.frontmostApplication,
+    private func tmuxAimed(
+        _ panes: [ScrollPane], windowFrame: CGRect, frontmost: NSRunningApplication?
+    ) async -> [ScrollPane] {
+        guard let app = frontmost,
               app.bundleIdentifier == KittyRemote.bundleID,
               panes.count == 1, let pane = panes.first,
-              let frames = KittyTmuxScroll.frames(in: app, textArea: pane.frame) else {
+              let frames = await KittyTmuxScroll.framesAsync(in: app, textArea: pane.frame) else {
             return panes
         }
-        return frames.map { frame in
+        let usable = frames.filter {
+            let visible = $0.intersection(windowFrame)
+            return !visible.isNull && visible.width >= 8 && visible.height >= 8
+        }
+        guard !usable.isEmpty else { return panes }
+        return usable.map { frame in
             var split = pane
             split.frame = frame
             split.tracksElement = false
@@ -203,6 +235,10 @@ final class ScrollModeController {
                 return
             }
             let rect = visibleRect(of: session.panes[index], in: session)
+            guard !rect.isNull, !rect.isEmpty else {
+                dismiss()
+                return
+            }
             scroller.scroll(pixels: pixels, at: CGPoint(x: rect.midX, y: rect.midY))
             let now = Date()
             if now.timeIntervalSince(lastOutlineRefresh) >= outlineRefreshInterval {
@@ -248,6 +284,9 @@ final class ScrollModeController {
     }
 
     func dismiss() {
+        activationGeneration &+= 1
+        scanTask?.cancel()
+        scanTask = nil
         scroller.cancel()
         lastOutlineRefresh = .distantPast
         keyInput.stop()

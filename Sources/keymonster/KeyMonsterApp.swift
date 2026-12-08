@@ -48,8 +48,13 @@ struct KeyMonsterApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        // SwiftUI registers this as Cmd+, and puts "Settings…" in the app menu.
-        Settings { SettingsView() }
+        Settings { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { delegate.showSettings() }
+                        .keyboardShortcut(",", modifiers: .command)
+                }
+            }
     }
 }
 
@@ -75,12 +80,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindow: NSWindow?
     private var settingsSizeObservation: NSKeyValueObservation?
     private var settingsFitObserver: NSObjectProtocol?
+    private var settingsCloseObserver: NSObjectProtocol?
     private let axPrewarmer = AXPrewarmer()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         log.info("applicationDidFinishLaunching")
         NSApp.setActivationPolicy(.accessory)
         axPrewarmer.start()
+        DispatchQueue.global(qos: .utility).async { _ = LoginShellEnvironment.cached() }
         #if DEBUG
         // `--show-settings` opens the settings window at launch so live checks
         // (keysim shot:/click:) can look at it without driving the menu bar.
@@ -209,28 +216,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.styleMask = [.titled, .closable, .miniaturizable]
         win.setContentSize(hosting.view.fittingSize)
         win.center()
-        settingsSizeObservation = hosting.observe(\.preferredContentSize, options: [.new]) { [weak win] _, change in
-            guard let size = change.newValue, size != .zero else { return }
-            // KVO fires on the main thread here (the size changes during AppKit
-            // layout), so assuming isolation is safe.
-            MainActor.assumeIsolated {
-                win?.resizeContentKeepingTopLeft(to: size)
-            }
-        }
-        // The window follows the content's size by itself, growing downward
-        // from where it was centered for the first tab — so after every
-        // resize, slide it back up if a taller tab left it hanging off-screen.
-        if let oldObserver = settingsFitObserver {
-            NotificationCenter.default.removeObserver(oldObserver)
-        }
-        settingsFitObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResizeNotification, object: win, queue: .main
-        ) { [weak win] _ in
-            MainActor.assumeIsolated { win?.slideOntoScreen() }
-        }
+        observeSettingsWindow(win, hosting: hosting)
         settingsWindow = win
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        history.flush()
     }
 
     @objc private func checkForUpdates() {
@@ -270,11 +263,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if snapshot.suspendHotkeys {
             log.info("hotkeys suspended while recording")
             hotkeyManager.register([])
+            AppSettings.shared.failedHotkeys = []
             return
         }
         let bindings = snapshot.bindings(handlers: makeHotkeyHandlers())
         log.info("registering \(bindings.count) hotkey(s)")
-        hotkeyManager.register(bindings)
+        AppSettings.shared.failedHotkeys = hotkeyManager.register(bindings)
     }
 
     private func makeHotkeyHandlers() -> RegisteredShortcuts.Handlers {
@@ -328,6 +322,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 scriptRunner.run(script)
             }
         )
+    }
+}
+
+private extension AppDelegate {
+    func observeSettingsWindow(_ win: NSWindow, hosting: NSHostingController<SettingsView>) {
+        clearSettingsObservers()
+        settingsSizeObservation = hosting.observe(\.preferredContentSize, options: [.new]) { [weak win] _, change in
+            guard let size = change.newValue, size != .zero else { return }
+            MainActor.assumeIsolated { win?.resizeContentKeepingTopLeft(to: size) }
+        }
+        settingsFitObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: win, queue: .main
+        ) { [weak win] _ in
+            MainActor.assumeIsolated { win?.slideOntoScreen() }
+        }
+        settingsCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: win, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                AppSettings.shared.cancelRecording()
+                self?.clearSettingsObservers()
+                self?.settingsWindow = nil
+            }
+        }
+    }
+
+    func clearSettingsObservers() {
+        settingsSizeObservation = nil
+        if let observer = settingsFitObserver {
+            NotificationCenter.default.removeObserver(observer)
+            settingsFitObserver = nil
+        }
+        if let observer = settingsCloseObserver {
+            NotificationCenter.default.removeObserver(observer)
+            settingsCloseObserver = nil
+        }
     }
 }
 

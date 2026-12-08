@@ -26,7 +26,9 @@ final class BookmarksEditorController {
 
     /// How the user hears about a failure; injectable for tests.
     var reportFailure: (String) -> Void = { detail in
-        ScriptLog.shared.record(script: BookmarksEditorController.logName, detail: detail)
+        ScriptLog.shared.record(
+            script: BookmarksEditorController.logName, detail: detail, source: .bookmarks
+        )
         NSSound.beep()
     }
 
@@ -36,19 +38,17 @@ final class BookmarksEditorController {
 
     init(dependencies: Dependencies = Dependencies()) {
         self.dependencies = dependencies
-        self.runner = EditorSessionRunner(environment: EditorSessionRunner.Environment(
-            editorCommand: dependencies.editorCommand,
-            editorTerminal: dependencies.editorTerminal,
-            quitTerminalWhenDone: dependencies.quitTerminalWhenDone,
-            terminalAppURL: dependencies.terminalAppURL,
-            openTerminal: dependencies.openTerminal,
-            loginEnvironment: dependencies.loginEnvironment
-        ))
+        self.runner = EditorSessionRunner(environment: dependencies.runner)
     }
 
     var terminalQuitDelay: TimeInterval {
         get { runner.terminalQuitDelay }
         set { runner.terminalQuitDelay = newValue }
+    }
+
+    var documentLaunchTimeout: TimeInterval {
+        get { runner.documentLaunchTimeout }
+        set { runner.documentLaunchTimeout = newValue }
     }
 
     var isActive: Bool { runner.isActive }
@@ -123,17 +123,6 @@ extension BookmarksEditorController {
         /// Where the bookmarks file lives; overridden in tests to a scratch
         /// file instead of the real `BookmarksStore.defaultURL()`.
         var bookmarksFileURL: @MainActor () -> URL = { BookmarksStore.defaultURL() }
-        var editorCommand: @MainActor () -> String = { AppSettings.shared.editorCommand }
-        var editorTerminal: @MainActor () -> AppRef? = { AppSettings.shared.editorTerminal }
-        var quitTerminalWhenDone: @MainActor () -> Bool = { AppSettings.shared.quitEditorTerminal }
-        var terminalAppURL: @MainActor (String) -> URL? = {
-            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
-        }
-        /// Opens the terminal on the wrapper script; see `TerminalOpener`.
-        var openTerminal: @MainActor (TerminalLaunch, URL, String) async throws -> TerminalInstance? = {
-            try await TerminalOpener.open($0, app: $1, script: $2)
-        }
-        /// Runs off the main thread, since it may block on the login shell.
-        var loginEnvironment: @Sendable () -> [String: String] = { LoginShellEnvironment.cached() }
+        var runner = EditorSessionRunner.Environment()
     }
 }

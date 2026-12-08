@@ -184,49 +184,57 @@ enum KittyLinkScanner {
         var issue: KittyHealth.Item?
     }
 
+    private struct ScanTarget: Sendable {
+        let pid: pid_t
+        let bundleURL: URL?
+        let executableURL: URL?
+        let frame: CGRect?
+        let backingScale: CGFloat?
+    }
+
     /// `findFiles` adds the file paths on screen (only worth doing when a
     /// script is set to receive them). Synchronous wrapper for callers already off
     /// the main path; `scanAsync` keeps subprocesses off the main thread.
     static func scan(_ app: NSRunningApplication, findFiles: Bool = false) -> Outcome {
         guard app.bundleIdentifier == KittyRemote.bundleID else { return Outcome() }
-        let frame = textAreaFrame(of: app)
-        return scanBackground(
-            pid: app.processIdentifier, bundleURL: app.bundleURL,
-            executableURL: app.executableURL, frame: frame, findFiles: findFiles
-        )
+        let target = makeTarget(for: app)
+        return scanBackground(target: target, findFiles: findFiles)
     }
 
     static func scanAsync(_ app: NSRunningApplication, findFiles: Bool = false) async -> Outcome {
         guard app.bundleIdentifier == KittyRemote.bundleID else { return Outcome() }
-        let pid = app.processIdentifier
-        let bundleURL = app.bundleURL
-        let executableURL = app.executableURL
-        let frame = textAreaFrame(of: app)
+        let target = makeTarget(for: app)
         return await Task.detached(priority: .userInitiated) {
-            scanBackground(
-                pid: pid, bundleURL: bundleURL, executableURL: executableURL,
-                frame: frame, findFiles: findFiles
-            )
+            scanBackground(target: target, findFiles: findFiles)
         }.value
     }
 
-    nonisolated private static func scanBackground(
-        pid: pid_t,
-        bundleURL: URL?,
-        executableURL: URL?,
-        frame: CGRect?,
-        findFiles: Bool
-    ) -> Outcome {
-        guard let frame,
-              let run = KittyRemote.runner(pid: pid, bundleURL: bundleURL),
+    private static func makeTarget(for app: NSRunningApplication) -> ScanTarget {
+        let frame = textAreaFrame(of: app)
+        return ScanTarget(
+            pid: app.processIdentifier,
+            bundleURL: app.bundleURL,
+            executableURL: app.executableURL,
+            frame: frame,
+            backingScale: frame.flatMap { KittyPadding.backingScale(at: $0) }
+        )
+    }
+
+    nonisolated private static func scanBackground(target: ScanTarget, findFiles: Bool) -> Outcome {
+        guard let frame = target.frame,
+              let run = KittyRemote.runner(pid: target.pid, bundleURL: target.bundleURL),
               let screen = KittyRemote.screen(run: run) else {
             // Couldn't read the window: work out whether that's a setup problem.
-            return Outcome(issue: KittyHealth.live(pid: pid, bundleURL: bundleURL).firstIssue)
+            return Outcome(issue: KittyHealth.live(pid: target.pid, bundleURL: target.bundleURL).firstIssue)
         }
         let layout = TerminalLinks.layout(inANSI: screen.ansiText, columns: screen.columns)
         let links = TerminalLinks.find(in: layout)
         let padding = KittyPadding.of(
-            pid: pid, executableURL: executableURL, frame: frame, foregroundPIDs: screen.foregroundPIDs
+            pid: target.pid,
+            executableURL: target.executableURL,
+            frame: frame,
+            foregroundPIDs: screen.foregroundPIDs,
+            backingScale: target.backingScale
         )
         let grid = TerminalGrid(frame: padding.inset(frame), columns: screen.columns, lines: screen.lines)
         var targets = grid.targets(for: links)

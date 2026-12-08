@@ -19,30 +19,16 @@ final class GridOverlay {
     /// Call once when grid mode activates, then drive it with the `show*` calls.
     func present(windowFrame: CGRect) {
         hide()
-        guard let primary = NSScreen.screens.first else { return }
-        let cocoaFrame = HintGeometry.cocoaRect(
-            fromAX: windowFrame, primaryScreenHeight: primary.frame.height
-        )
+        guard let created = OverlayWindow.make(axFrame: windowFrame) else { return }
 
-        let window = NSWindow(
-            contentRect: cocoaFrame, styleMask: .borderless, backing: .buffered, defer: false
-        )
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.ignoresMouseEvents = true
-        window.level = .screenSaver
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        window.isReleasedWhenClosed = false
+        let view = GridOverlayView(frame: CGRect(origin: .zero, size: created.cocoaFrame.size))
+        created.window.contentView = view
+        created.window.orderFrontRegardless()
 
-        let view = GridOverlayView(frame: CGRect(origin: .zero, size: cocoaFrame.size))
-        window.contentView = view
-        window.orderFrontRegardless()
-
-        self.window = window
+        self.window = created.window
         self.view = view
         windowOrigin = windowFrame.origin
-        windowBounds = CGRect(origin: .zero, size: cocoaFrame.size)
+        windowBounds = CGRect(origin: .zero, size: created.cocoaFrame.size)
     }
 
     /// The initial two-character hint grid (`cells` in AX coordinates). `typed`
@@ -67,14 +53,21 @@ final class GridOverlay {
             // Draw the magnified grid at once, then fill in the screenshot
             // when the capture lands; a failed capture leaves the plain wash.
             let panel = GridZoom.panel(magnifying: region, into: windowBounds)
-            view?.showGrid(region: region, panel: panel, image: nil)
+            view?.showGrid(region: region, panel: panel, image: nil, imageRect: panel)
             captureTask = Task { [weak self] in
-                let image = await WindowCapture.below(self?.window, bounds: current)
-                guard !Task.isCancelled, let image else { return }
-                self?.view?.showGrid(region: region, panel: panel, image: image)
+                let capture = await WindowCapture.below(self?.window, bounds: current)
+                guard !Task.isCancelled, let capture else { return }
+                let drawRect = CaptureGeometry.imageDrawRect(
+                    capturedBounds: capture.capturedBounds,
+                    requestedBounds: current,
+                    targetRect: panel
+                )
+                self?.view?.showGrid(
+                    region: region, panel: panel, image: capture.image, imageRect: drawRect
+                )
             }
         } else {
-            view?.showGrid(region: region, panel: region, image: nil)
+            view?.showGrid(region: region, panel: region, image: nil, imageRect: region)
         }
     }
 
@@ -104,7 +97,7 @@ final class GridOverlayView: NSView {
         /// The positional grid. `region` (view coordinates) names the cells;
         /// `panel` is where they draw — equal to `region` for the plain grid,
         /// or a magnified rect when `image` (the region's screenshot) is set.
-        case grid(region: CGRect, panel: CGRect, image: CGImage?)
+        case grid(region: CGRect, panel: CGRect, image: CGImage?, imageRect: CGRect)
         /// The initial hint grid; `typed` is the prefix entered so far.
         case hints(cells: [HintCell], typed: String)
     }
@@ -113,8 +106,8 @@ final class GridOverlayView: NSView {
         didSet { needsDisplay = true }
     }
 
-    func showGrid(region: CGRect, panel: CGRect, image: CGImage?) {
-        content = .grid(region: region, panel: panel, image: image)
+    func showGrid(region: CGRect, panel: CGRect, image: CGImage?, imageRect: CGRect? = nil) {
+        content = .grid(region: region, panel: panel, image: image, imageRect: imageRect ?? panel)
     }
 
     func showHints(cells: [HintCell], typed: String) {
@@ -142,8 +135,8 @@ final class GridOverlayView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         switch content {
-        case let .grid(region, panel, image):
-            drawGrid(region: region, panel: panel, image: image)
+        case let .grid(region, panel, image, imageRect):
+            drawGrid(region: region, panel: panel, image: image, imageRect: imageRect)
         case let .hints(cells, typed):
             drawHints(cells: cells, typed: typed)
         case nil:
@@ -153,7 +146,9 @@ final class GridOverlayView: NSView {
 
     // MARK: Positional grid / loupe
 
-    private func drawGrid(region: CGRect, panel rawPanel: CGRect, image: CGImage?) {
+    private func drawGrid(
+        region: CGRect, panel rawPanel: CGRect, image: CGImage?, imageRect: CGRect
+    ) {
         let panel = rawPanel.intersection(bounds)
         guard !panel.isEmpty else { return }
 
@@ -170,7 +165,7 @@ final class GridOverlayView: NSView {
             NSGraphicsContext.current?.saveGraphicsState()
             NSBezierPath(rect: panel).addClip()
             NSImage(cgImage: image, size: .zero).draw(
-                in: rawPanel, from: .zero, operation: .sourceOver, fraction: 1,
+                in: imageRect, from: .zero, operation: .sourceOver, fraction: 1,
                 respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue]
             )
             NSGraphicsContext.current?.restoreGraphicsState()
@@ -181,9 +176,10 @@ final class GridOverlayView: NSView {
         let cells = GridDivision.cells(of: region).map {
             GridDivision.Cell(key: $0.key, rect: mapped($0.rect, from: region, to: rawPanel))
         }
-        // Enter clicks the region's center, which maps to the panel's center;
-        // once magnified, mark that spot so you can see where a Return lands.
-        let target = image != nil ? CGPoint(x: panel.midX, y: panel.midY) : nil
+        // Enter clicks the region's center, which maps to the raw panel's center;
+        // once magnified, mark that spot when visible so you can see where Return lands.
+        let rawCenter = CGPoint(x: rawPanel.midX, y: rawPanel.midY)
+        let target = (image != nil && panel.contains(rawCenter)) ? rawCenter : nil
         // Lighter washes over a screenshot so the content stays legible.
         drawCells(cells, in: panel, washAlpha: image == nil ? 0.28 : 0.16)
         drawLabels(of: cells, in: panel, clearing: target)

@@ -83,23 +83,6 @@ struct RegisteredShortcuts: Equatable {
         self.suspendHotkeys = suspendHotkeys
     }
 
-    init(_ input: ShortcutSheetInput) {
-        self.init(
-            clipboard: input.clipboard,
-            appShortcuts: input.appShortcuts,
-            hintLeft: input.hintLeft,
-            hintRight: input.hintRight,
-            grid: input.grid,
-            scroll: input.scroll,
-            textJump: input.textJump,
-            editInEditor: input.editInEditor,
-            menuSearch: input.menuSearch,
-            bookmarks: input.bookmarks,
-            dismissNotifications: input.dismissNotifications,
-            scriptShortcuts: input.scripts
-        )
-    }
-
     private var singleShortcuts: [Shortcut?] {
         [
             clipboard, hintLeft, hintRight, grid, scroll, textJump,

@@ -12,7 +12,10 @@ private let log = Logger(subsystem: "keymonster", category: "editor")
 enum LoginShellEnvironment {
     private static let sentinel = Data("__KM_ENV__".utf8)
     private static let cacheLock = NSLock()
+    private static let loadLock = NSLock()
+    private static let failureBackoff: TimeInterval = 30
     nonisolated(unsafe) private static var cachedValue: [String: String]?
+    nonisolated(unsafe) private static var failedAt: Date?
 
     /// The user's login shell from the account record, not `$SHELL` — the app's
     /// own environment may not carry it. Thread-safe via `getpwuid_r`.
@@ -30,32 +33,51 @@ enum LoginShellEnvironment {
     }
 
     /// Cached login-shell environment, populated on first successful load.
-    /// Failures or timeouts are never cached, so transient errors recover on
-    /// the next call.
+    /// Concurrent callers share one spawn, and failures back off briefly so a
+    /// broken profile doesn't stall every action back-to-back.
     static func cached() -> [String: String] {
         cacheLock.lock()
         if let existing = cachedValue {
             cacheLock.unlock()
             return existing
         }
+        if let lastFailure = failedAt, Date().timeIntervalSince(lastFailure) < failureBackoff {
+            cacheLock.unlock()
+            return ProcessInfo.processInfo.environment
+        }
+        cacheLock.unlock()
+
+        loadLock.lock()
+        defer { loadLock.unlock() }
+
+        cacheLock.lock()
+        if let existing = cachedValue {
+            cacheLock.unlock()
+            return existing
+        }
+        if let lastFailure = failedAt, Date().timeIntervalSince(lastFailure) < failureBackoff {
+            cacheLock.unlock()
+            return ProcessInfo.processInfo.environment
+        }
         cacheLock.unlock()
 
         let loaded = loadWithStatus()
+        cacheLock.lock()
         if loaded.succeeded {
-            cacheLock.lock()
-            if cachedValue == nil {
-                cachedValue = loaded.environment
-            }
-            let result = cachedValue ?? loaded.environment
-            cacheLock.unlock()
-            return result
+            cachedValue = loaded.environment
+            failedAt = nil
+        } else {
+            failedAt = Date()
         }
-        return loaded.environment
+        let result = cachedValue ?? loaded.environment
+        cacheLock.unlock()
+        return result
     }
 
     static func resetCache() {
         cacheLock.lock()
         cachedValue = nil
+        failedAt = nil
         cacheLock.unlock()
     }
 

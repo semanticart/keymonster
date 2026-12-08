@@ -25,7 +25,7 @@ struct ScriptShortcutsSection: View {
             }
         }
 
-        if let failure = scriptLog.lastFailure {
+        if let failure = scriptLog.lastFailure(for: .script) {
             SettingsSection {
                 ScriptFailureNotice(failure: failure)
             }
@@ -59,6 +59,7 @@ private struct ScriptShortcutRow: View {
     @Binding var entry: ScriptShortcut
     let isConflicting: Bool
     let onRemove: () -> Void
+    @ObservedObject private var settings = AppSettings.shared
     @State private var isDropTargeted = false
 
     private var fileMissing: Bool {
@@ -81,6 +82,9 @@ private struct ScriptShortcutRow: View {
 
             if isConflicting {
                 ConflictWarning()
+            } else if let shortcut = entry.shortcut, !entry.isEmpty,
+                      settings.failedHotkeys.contains(shortcut) {
+                RegistrationFailureWarning()
             }
 
             HStack(spacing: 6) {

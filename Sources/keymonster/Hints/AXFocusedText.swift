@@ -171,6 +171,10 @@ struct LiveAXTextTree: AXTextTree {
         AXClient.string(of: element, attribute: kAXDescriptionAttribute as String)
     }
 
+    func elementIdentity(of element: AXUIElement) -> AnyHashable? {
+        AXElementRef(element: element)
+    }
+
     /// Correct when asked on a native field or on a web leaf `AXStaticText`.
     /// Chromium's editable containers answer a degenerate rect here, and its
     /// omnibox doesn't implement the attribute at all — both come back as

@@ -177,15 +177,15 @@ final class BookmarksEditorControllerTests: XCTestCase {
         let url = bookmarksURL!
         let kittyApp = kitty
         dependencies.bookmarksFileURL = { url }
-        dependencies.editorCommand = { "/usr/bin/true" }
-        dependencies.editorTerminal = { kittyApp }
-        dependencies.quitTerminalWhenDone = { true }
-        dependencies.terminalAppURL = { URL(fileURLWithPath: "/Applications/\($0).app") }
-        dependencies.openTerminal = { launch, _, _ in
+        dependencies.runner.editorCommand = { "/usr/bin/true" }
+        dependencies.runner.editorTerminal = { kittyApp }
+        dependencies.runner.quitTerminalWhenDone = { true }
+        dependencies.runner.terminalAppURL = { URL(fileURLWithPath: "/Applications/\($0).app") }
+        dependencies.runner.openTerminal = { launch, _, _ in
             terminal.launches.append(launch)
             return terminal // Deliberately never runs the script / writes status
         }
-        dependencies.loginEnvironment = { ["PATH": "/usr/bin:/bin"] }
+        dependencies.runner.loginEnvironment = { ["PATH": "/usr/bin:/bin"] }
 
         let controller = BookmarksEditorController(dependencies: dependencies)
         controller.onFinish = { finishCount += 1 }
@@ -195,6 +195,52 @@ final class BookmarksEditorControllerTests: XCTestCase {
         terminal.terminated = true
         waitUntil("controller clears session when terminal terminates") { !controller.isActive }
         XCTAssertEqual(finishCount, 1)
+    }
+
+    func testDocumentTerminalKilledWithoutStatusUnlocksSession() throws {
+        let terminal = FakeTerminal()
+        var dependencies = BookmarksEditorController.Dependencies()
+        let url = bookmarksURL!
+        let term = terminalApp
+        var spawnedProcess: Process?
+        dependencies.bookmarksFileURL = { url }
+        dependencies.runner.editorCommand = { "/bin/sleep 10 #" }
+        dependencies.runner.editorTerminal = { term }
+        dependencies.runner.terminalAppURL = { URL(fileURLWithPath: "/Applications/\($0).app") }
+        dependencies.runner.openTerminal = { launch, _, scriptPath in
+            terminal.launches.append(launch)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = [scriptPath]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try? process.run()
+            spawnedProcess = process
+            return nil
+        }
+        let home = directory.path
+        dependencies.runner.loginEnvironment = { ["PATH": "/usr/bin:/bin", "HOME": home] }
+
+        let controller = BookmarksEditorController(dependencies: dependencies)
+        var finished = false
+        controller.onFinish = { finished = true }
+        controller.trigger()
+
+        waitUntil("wrapper writes pid file") {
+            let tmp = FileManager.default.temporaryDirectory
+            let dirs = (try? FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? []
+            return dirs.contains {
+                $0.lastPathComponent.hasPrefix("keymonster-bookmarks-edit-")
+                    && FileManager.default.fileExists(atPath: $0.appendingPathComponent("pid").path)
+            }
+        }
+        if let pid = spawnedProcess?.processIdentifier, pid > 0 {
+            kill(pid, SIGKILL)
+        }
+        spawnedProcess?.waitUntilExit()
+
+        waitUntil("controller unlocks after document wrapper is killed") { !controller.isActive }
+        XCTAssertTrue(finished)
     }
 
     // MARK: - Harness
@@ -220,16 +266,18 @@ final class BookmarksEditorControllerTests: XCTestCase {
         var dependencies = BookmarksEditorController.Dependencies()
         let url = bookmarksURL!
         dependencies.bookmarksFileURL = { url }
-        dependencies.editorCommand = { editor }
-        dependencies.editorTerminal = { terminal }
-        dependencies.quitTerminalWhenDone = { quitTerminal }
-        dependencies.terminalAppURL = { terminalInstalled ? URL(fileURLWithPath: "/Applications/\($0).app") : nil }
-        dependencies.openTerminal = { launch, _, scriptPath in
+        dependencies.runner.editorCommand = { editor }
+        dependencies.runner.editorTerminal = { terminal }
+        dependencies.runner.quitTerminalWhenDone = { quitTerminal }
+        dependencies.runner.terminalAppURL = {
+            terminalInstalled ? URL(fileURLWithPath: "/Applications/\($0).app") : nil
+        }
+        dependencies.runner.openTerminal = { launch, _, scriptPath in
             guard let host else { throw NSError(domain: "test", code: 1) }
             return host.open(launch, scriptPath: scriptPath)
         }
         let home = directory.path
-        dependencies.loginEnvironment = { ["PATH": "/usr/bin:/bin", "HOME": home] }
+        dependencies.runner.loginEnvironment = { ["PATH": "/usr/bin:/bin", "HOME": home] }
         let controller = BookmarksEditorController(dependencies: dependencies)
         controller.terminalQuitDelay = 0.05
         return controller

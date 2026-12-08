@@ -102,6 +102,7 @@ final class TextJumpController {
         log.debug("text jump armed over the focused field")
 
         let field = Field(element: focus.element, value: focus.value, windowFrame: windowFrame)
+        keyInput.classifier.reportsRawCharacters = true
         phase = .armed(field)
         // Confirm the mode is armed and prompt for the target character; the
         // labels replace this banner once a character is chosen.
@@ -148,7 +149,10 @@ final class TextJumpController {
         case .letter(let character, _):
             // Labels are lowercase letters; the raw keystroke may be shifted or
             // otherwise, so fold it before matching.
-            let letter = Character(String(character).lowercased())
+            guard let letter = String(character).lowercased().first else {
+                dismiss()
+                return
+            }
             effect = labels.type(letter, shifted: false)
         }
         // Store the advanced session before acting on the effect: a commit
@@ -198,6 +202,7 @@ final class TextJumpController {
             badgeSize: BadgeMetrics.size(forLabelLength:),
             alignment: .centered
         )
+        keyInput.classifier.reportsRawCharacters = false
         phase = .labeling(field, hits: occurrences, labels: labels)
         overlay.show(
             groups: labels.groups, labels: labels.groupLabels, windowFrame: field.windowFrame
@@ -207,6 +212,7 @@ final class TextJumpController {
     /// Drops the labels and returns to waiting for a target character, keeping
     /// the field session alive.
     private func backToCharacterPick(_ field: Field) {
+        keyInput.classifier.reportsRawCharacters = true
         phase = .armed(field)
         overlay.showBanner("Jump to a character…", windowFrame: field.windowFrame)
     }
@@ -218,6 +224,7 @@ final class TextJumpController {
 
     func dismiss() {
         keyInput.stop()
+        keyInput.classifier.reportsRawCharacters = true
         overlay.hide()
         phase = .inactive
     }

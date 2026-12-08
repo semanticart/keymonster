@@ -51,10 +51,14 @@ struct HintKeyClassifier {
             return nil
         }
         // Text-jump's first phase accepts any printable character (a letter,
-        // digit, symbol, or space) as the jump target; control keys like Return
-        // and Tab still fall through to `.cancel`.
+        // digit, symbol, or space) as the jump target; control keys and AppKit
+        // function-key scalars (arrows, F1-F12, Home/End, DEL) still fall
+        // through to `.cancel`.
         if reportsRawCharacters {
-            guard let scalar = character.unicodeScalars.first, scalar.value >= 0x20 else {
+            guard let scalar = character.unicodeScalars.first,
+                  scalar.value >= 0x20,
+                  scalar.value != 0x7F,
+                  !(0xF700...0xF8FF).contains(scalar.value) else {
                 return nil
             }
             return .letter(character, shifted: flags.contains(.shift))

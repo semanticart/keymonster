@@ -181,6 +181,31 @@ final class FaviconStoreTests: XCTestCase {
         XCTAssertNotNil(store.images["missing.example"])
     }
 
+    func testCancelledRequestDoesNotPoisonNegativeCache() async {
+        var fetches = 0
+        let store = FaviconStore(cacheDirectory: directory) { _ in
+            fetches += 1
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+            } catch {
+                return nil
+            }
+            return Self.onePixelPNG
+        }
+
+        let task = Task {
+            await store.request(for: "https://slow.example")
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        task.cancel()
+        await task.value
+        XCTAssertNil(store.images["slow.example"])
+
+        await store.request(for: "https://slow.example")
+        XCTAssertNotNil(store.images["slow.example"])
+        XCTAssertGreaterThanOrEqual(fetches, 2)
+    }
+
     func testEvictsOldestImageWhenExceedingMaxCachedImages() async {
         let store = FaviconStore(cacheDirectory: directory, maxCachedImages: 2) { _ in
             Self.onePixelPNG

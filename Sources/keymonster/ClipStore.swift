@@ -1,6 +1,9 @@
 import CryptoKit
 import Foundation
 import GRDB
+import os.log
+
+private let clipStoreLog = Logger(subsystem: "keymonster", category: "clipstore")
 
 /// Deterministic content hash for O(1) duplicate detection without keeping full
 /// image or multi-megabyte blobs resident in memory.
@@ -102,6 +105,7 @@ protocol ClipStore: Sendable {
     func insertBackground(_ record: ClipRecord)
     func deleteBackground(id: UUID)
     func deleteAllBackground()
+    func flushWrites()
 }
 
 extension ClipStore {
@@ -111,6 +115,7 @@ extension ClipStore {
     func insertBackground(_ record: ClipRecord) { try? insert(record) }
     func deleteBackground(id: UUID) { try? delete(id: id) }
     func deleteAllBackground() { try? deleteAll() }
+    func flushWrites() {}
 }
 
 /// SQLite-backed `ClipStore` using GRDB. Unlike SwiftData this works the same
@@ -243,19 +248,31 @@ final class SQLiteClipStore: ClipStore {
 
     func insertBackground(_ record: ClipRecord) {
         writeQueue.async { [dbQueue] in
-            try? dbQueue.write { database in try record.insert(database) }
+            do {
+                try dbQueue.write { database in try record.insert(database) }
+            } catch {
+                clipStoreLog.error("clip insert failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
     func deleteBackground(id: UUID) {
         writeQueue.async { [dbQueue] in
-            _ = try? dbQueue.write { database in try ClipRecord.deleteOne(database, key: ["id": id]) }
+            do {
+                _ = try dbQueue.write { database in try ClipRecord.deleteOne(database, key: ["id": id]) }
+            } catch {
+                clipStoreLog.error("clip delete failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
     func deleteAllBackground() {
         writeQueue.async { [dbQueue] in
-            _ = try? dbQueue.write { database in try ClipRecord.deleteAll(database) }
+            do {
+                _ = try dbQueue.write { database in try ClipRecord.deleteAll(database) }
+            } catch {
+                clipStoreLog.error("clip deleteAll failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 }

@@ -12,11 +12,10 @@ final class ShortcutSheetTests: XCTestCase {
         grid: Shortcut? = nil,
         dismissNotifications: Shortcut? = nil,
         scripts: [ScriptShortcut] = []
-    ) -> ShortcutSheetInput {
-        ShortcutSheetInput(
-            clipboard: clipboard, appShortcuts: apps, hintLeft: nil, hintRight: nil, grid: grid,
-            scroll: nil, textJump: nil, editInEditor: nil, menuSearch: nil, bookmarks: nil,
-            dismissNotifications: dismissNotifications, scripts: scripts
+    ) -> RegisteredShortcuts {
+        RegisteredShortcuts(
+            clipboard: clipboard, appShortcuts: apps, grid: grid,
+            dismissNotifications: dismissNotifications, scriptShortcuts: scripts
         )
     }
 

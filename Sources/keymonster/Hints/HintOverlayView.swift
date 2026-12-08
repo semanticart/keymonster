@@ -104,6 +104,8 @@ final class HintOverlayView: NSView {
         let canvas: CGRect
         /// The magnified screenshot; nil until the capture lands (or if it fails).
         var image: CGImage?
+        /// Where `image` draws inside `canvas` (sub-rect when edge-clipped).
+        var imageRect: CGRect
         /// Member frames magnified onto the canvas — the badge carets aim at
         /// them.
         let content: [CGRect]
@@ -151,6 +153,16 @@ final class HintOverlayView: NSView {
         didSet { needsDisplay = true }
     }
 
+    func reset(windowRegion: CGRect) {
+        self.windowRegion = windowRegion
+        badges = []
+        panes = []
+        typed = ""
+        banner = nil
+        bannerEdge = .top
+        zoom = nil
+    }
+
     override var isFlipped: Bool { true }
 
     private static let fill = NSColor(calibratedRed: 1.0, green: 0.87, blue: 0.4, alpha: 0.95)
@@ -196,7 +208,7 @@ final class HintOverlayView: NSView {
             NSGraphicsContext.current?.saveGraphicsState()
             NSBezierPath(roundedRect: zoom.canvas, xRadius: 4, yRadius: 4).addClip()
             NSImage(cgImage: image, size: .zero).draw(
-                in: zoom.canvas, from: .zero, operation: .sourceOver, fraction: 1,
+                in: zoom.imageRect, from: .zero, operation: .sourceOver, fraction: 1,
                 respectFlipped: true,
                 hints: [.interpolation: NSImageInterpolation.high.rawValue]
             )

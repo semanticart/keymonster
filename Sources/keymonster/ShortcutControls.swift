@@ -9,8 +9,11 @@ import AppKit
 
 struct ShortcutRecorder: View {
     @Binding var shortcut: Shortcut?
+    @ObservedObject private var settings = AppSettings.shared
+    @State private var recorderID = UUID()
     @State private var isRecording = false
     @State private var eventMonitor: Any?
+    @State private var resignObserver: NSObjectProtocol?
 
     var body: some View {
         HStack(spacing: 6) {
@@ -19,7 +22,6 @@ struct ShortcutRecorder: View {
                     .monospacedDigit()
                     .frame(minWidth: 110, alignment: .center)
             }
-            .keyboardShortcut(.defaultAction) // suppress default button behavior
             .buttonStyle(RecorderButtonStyle(isRecording: isRecording))
 
             if shortcut != nil && !isRecording {
@@ -33,7 +35,12 @@ struct ShortcutRecorder: View {
                 .buttonStyle(.plain)
             }
         }
-        .onDisappear(perform: stopRecording)
+        .onDisappear { stopRecording() }
+        .onChange(of: settings.activeRecorderID) { _, activeID in
+            if isRecording && activeID != recorderID {
+                stopRecording(clearGlobal: false)
+            }
+        }
     }
 
     private var label: String {
@@ -50,8 +57,10 @@ struct ShortcutRecorder: View {
         // Suspend all global hotkeys while recording: AppSettings.shared.suspendHotkeys
         // makes AppDelegate.applyHotkeys register an empty binding list (it re-runs via
         // the objectWillChange subscription), so a combo captured here can't also fire
-        // as a live shortcut mid-recording.
-        AppSettings.shared.suspendHotkeys = true
+        // as a live shortcut mid-recording. Setting activeRecorderID cancels any other
+        // active recorder on screen.
+        settings.activeRecorderID = recorderID
+        settings.suspendHotkeys = true
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53 { // Escape cancels
                 stopRecording()
@@ -63,14 +72,29 @@ struct ShortcutRecorder: View {
             stopRecording()
             return nil
         }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                stopRecording()
+            }
+        }
     }
 
-    private func stopRecording() {
+    private func stopRecording(clearGlobal: Bool = true) {
         isRecording = false
-        AppSettings.shared.suspendHotkeys = false
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
             eventMonitor = nil
+        }
+        if let observer = resignObserver {
+            NotificationCenter.default.removeObserver(observer)
+            resignObserver = nil
+        }
+        if clearGlobal, settings.activeRecorderID == recorderID || settings.activeRecorderID == nil {
+            settings.cancelRecording()
         }
     }
 }
@@ -101,6 +125,15 @@ private struct RecorderButtonStyle: ButtonStyle {
 struct ConflictWarning: View {
     var body: some View {
         Label("This shortcut is used more than once; only one binding will work.",
+              systemImage: "exclamationmark.triangle.fill")
+            .font(.caption)
+            .foregroundStyle(.orange)
+    }
+}
+
+struct RegistrationFailureWarning: View {
+    var body: some View {
+        Label("macOS or another app is already using this shortcut.",
               systemImage: "exclamationmark.triangle.fill")
             .font(.caption)
             .foregroundStyle(.orange)
@@ -180,11 +213,12 @@ struct SettingsToggleRow: View {
     }
 }
 
-/// A titled shortcut recorder plus its conflict warning, shared by every single-shortcut settings row.
+/// A titled shortcut recorder plus its conflict/registration warning, shared by every single-shortcut settings row.
 struct ShortcutSettingRow: View {
     let title: String
     @Binding var shortcut: Shortcut?
     let isConflicting: Bool
+    @ObservedObject private var settings = AppSettings.shared
 
     var body: some View {
         HStack {
@@ -194,6 +228,8 @@ struct ShortcutSettingRow: View {
         }
         if isConflicting {
             ConflictWarning()
+        } else if let shortcut, settings.failedHotkeys.contains(shortcut) {
+            RegistrationFailureWarning()
         }
     }
 }

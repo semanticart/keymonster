@@ -18,10 +18,9 @@ final class FaviconStore: ObservableObject {
     @Published private(set) var images: [String: NSImage] = [:]
 
     private var inFlight: Set<String> = []
-    private var cacheOrder: [String] = []
+    private var cache: LRUCache<String, NSImage>
     private var failedAt: [String: Date] = [:]
     private let cacheDirectory: URL
-    private let maxCachedImages: Int
     private let negativeCacheTTL: TimeInterval
     private let now: @MainActor () -> Date
     /// The network edge, injectable for tests. Returns nil on any failure
@@ -37,7 +36,7 @@ final class FaviconStore: ObservableObject {
         now: @escaping @MainActor () -> Date = Date.init
     ) {
         self.cacheDirectory = cacheDirectory
-        self.maxCachedImages = max(1, maxCachedImages)
+        self.cache = LRUCache(capacity: max(1, maxCachedImages))
         self.negativeCacheTTL = negativeCacheTTL
         self.fetchData = fetchData
         self.now = now
@@ -69,8 +68,14 @@ final class FaviconStore: ObservableObject {
     /// already cached, recently failed, or already being fetched is a no-op.
     func request(for urlString: String) async {
         guard let host = Self.host(of: urlString) else { return }
-        guard images[host] == nil, !inFlight.contains(host) else { return }
-        if let failed = failedAt[host], now().timeIntervalSince(failed) < negativeCacheTTL {
+        if let hit = cache.value(forKey: host) {
+            images[host] = hit
+            return
+        }
+        guard !inFlight.contains(host) else { return }
+        let current = now()
+        pruneExpiredFailures(before: current)
+        if let failed = failedAt[host], current.timeIntervalSince(failed) < negativeCacheTTL {
             return
         }
         inFlight.insert(host)
@@ -78,28 +83,32 @@ final class FaviconStore: ObservableObject {
 
         let file = cacheFile(for: host)
         if let cached = await Self.loadImageFromDisk(at: file) {
+            guard !Task.isCancelled else { return }
             store(cached, for: host)
             return
         }
+        guard !Task.isCancelled else { return }
         guard let fetched = await fetchIcon(host: host) else {
-            failedAt[host] = now()
+            if !Task.isCancelled {
+                failedAt[host] = now()
+            }
             return
         }
+        guard !Task.isCancelled else { return }
         store(fetched.image, for: host)
         await Task.detached(priority: .utility) {
             Self.saveToDisk(data: fetched.data, at: file)
         }.value
     }
 
+    private func pruneExpiredFailures(before date: Date) {
+        failedAt = failedAt.filter { date.timeIntervalSince($0.value) < negativeCacheTTL }
+    }
+
     private func store(_ image: NSImage, for host: String) {
         failedAt.removeValue(forKey: host)
-        images[host] = image
-        cacheOrder.removeAll { $0 == host }
-        cacheOrder.append(host)
-        while cacheOrder.count > maxCachedImages {
-            let evicted = cacheOrder.removeFirst()
-            images.removeValue(forKey: evicted)
-        }
+        cache.set(image, forKey: host)
+        images = cache.snapshot
     }
 
     /// `/favicon.ico` first; if that's missing or isn't a decodable image,

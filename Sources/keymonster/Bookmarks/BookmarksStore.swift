@@ -40,7 +40,7 @@ enum BookmarksStore {
     /// Reads and parses the bookmarks file, caching by `(mtime, size)` so
     /// opening Palette when nothing changed skips reading and parsing CSV.
     static func load(from url: URL = defaultURL()) -> [Bookmark] {
-        let key = url.standardizedFileURL
+        let key = url.standardizedFileURL.resolvingSymlinksInPath()
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: key.path),
               let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate,
               let size = (attrs[.size] as? NSNumber)?.int64Value else {

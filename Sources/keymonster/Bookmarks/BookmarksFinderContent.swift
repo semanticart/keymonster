@@ -63,28 +63,14 @@ struct BookmarksFinderContent: View {
     }
 
     private var list: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 3 * uiScale) {
-                    ForEach(model.filteredBookmarks) { bookmark in
-                        BookmarkRow(
-                            bookmark: bookmark,
-                            isSelected: bookmark.id == model.selectedID,
-                            favicon: favicon(for: bookmark)
-                        ) {
-                            model.selectedID = bookmark.id
-                            onActivate(bookmark)
-                        }
-                        .id(bookmark.id)
-                    }
-                }
-                .padding(6 * uiScale)
-            }
-            .onChange(of: model.selectedID) { _, id in
-                guard let id else { return }
-                withAnimation(.easeOut(duration: 0.12)) {
-                    proxy.scrollTo(id, anchor: .center)
-                }
+        FinderScrollableList(items: model.filteredBookmarks, selectedID: model.selectedID) { bookmark in
+            BookmarkRow(
+                bookmark: bookmark,
+                isSelected: bookmark.id == model.selectedID,
+                favicon: favicon(for: bookmark)
+            ) {
+                model.selectedID = bookmark.id
+                onActivate(bookmark)
             }
         }
     }
@@ -112,21 +98,20 @@ struct BookmarksFinderContent: View {
 
 @MainActor
 private enum RowIconCache {
-    private static var images: [String: NSImage] = [:]
-    private static let limit = 256
+    private static var cache = LRUCache<String, NSImage?>(capacity: 256)
 
     static func localIcon(for path: String) -> NSImage {
         let key = "local:" + path
-        if let cached = images[key] { return cached }
+        if let cached = cache.value(forKey: key), let icon = cached { return icon }
         let icon = NSWorkspace.shared.icon(forFile: path)
-        store(icon, for: key)
+        cache.set(icon, forKey: key)
         return icon
     }
 
     static func customIcon(for spec: String?) -> NSImage? {
         guard let spec else { return nil }
         let key = "custom:" + spec
-        if let cached = images[key] { return cached }
+        if cache.contains(key) { return cache.value(forKey: key) ?? nil }
         let resolved: NSImage?
         switch RowIcon(spec) {
         case .imageData(let data): resolved = NSImage(data: data)
@@ -134,13 +119,8 @@ private enum RowIconCache {
         case .symbol(let name): resolved = NSImage(systemSymbolName: name, accessibilityDescription: nil)
         case nil: resolved = nil
         }
-        if let resolved { store(resolved, for: key) }
+        cache.set(resolved, forKey: key)
         return resolved
-    }
-
-    private static func store(_ image: NSImage, for key: String) {
-        if images.count >= limit { images.removeAll(keepingCapacity: true) }
-        images[key] = image
     }
 }
 

@@ -86,17 +86,24 @@ final class AppSettings: ObservableObject {
     static let editorTerminalKey = "editorTerminalApp"
     static let quitEditorTerminalKey = "quitEditorTerminalWhenDone"
 
+    private let setLaunchAtLogin: (Bool) throws -> Bool
+    private var isRevertingLaunchAtLogin = false
+
     @Published var launchAtLogin: Bool {
         didSet {
+            guard !isRevertingLaunchAtLogin, launchAtLogin != oldValue else { return }
             do {
-                if launchAtLogin {
-                    try SMAppService.mainApp.register()
-                } else {
-                    try SMAppService.mainApp.unregister()
+                let actual = try setLaunchAtLogin(launchAtLogin)
+                if actual != launchAtLogin {
+                    isRevertingLaunchAtLogin = true
+                    launchAtLogin = actual
+                    isRevertingLaunchAtLogin = false
                 }
             } catch {
-                // Revert to the actual state if the call failed.
-                launchAtLogin = SMAppService.mainApp.status == .enabled
+                // Revert to the prior state without re-entering didSet.
+                isRevertingLaunchAtLogin = true
+                launchAtLogin = oldValue
+                isRevertingLaunchAtLogin = false
             }
         }
     }
@@ -268,14 +275,39 @@ final class AppSettings: ObservableObject {
     /// recorded can't also trigger a live global shortcut.
     @Published var suspendHotkeys: Bool = false
 
-    init(defaults: UserDefaults = .standard) {
+    /// Identifies whichever `ShortcutRecorder` is currently capturing, so
+    /// starting a second recorder cancels the first.
+    @Published var activeRecorderID: UUID?
+
+    /// Shortcuts that Carbon `RegisterEventHotKey` refused (e.g., claimed by
+    /// macOS or another app). Transient, not persisted.
+    @Published var failedHotkeys: Set<Shortcut> = []
+
+    func cancelRecording() {
+        activeRecorderID = nil
+        suspendHotkeys = false
+    }
+
+    init(
+        defaults: UserDefaults = .standard,
+        initialLaunchAtLogin: Bool? = nil,
+        setLaunchAtLogin: ((Bool) throws -> Bool)? = nil
+    ) {
         self.defaults = defaults
+        self.setLaunchAtLogin = setLaunchAtLogin ?? { enable in
+            if enable {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            return SMAppService.mainApp.status == .enabled
+        }
         autoPaste = defaults.object(forKey: Self.autoPasteKey) as? Bool ?? true
         appsInPalette = defaults.object(forKey: Self.appsInPaletteKey) as? Bool ?? true
         centerSmallHints = defaults.object(forKey: Self.centerSmallHintsKey) as? Bool ?? false
         checkForUpdates = defaults.object(forKey: Self.checkForUpdatesKey) as? Bool ?? true
         installUpdatesAutomatically = defaults.object(forKey: Self.installUpdatesAutomaticallyKey) as? Bool ?? true
-        launchAtLogin = SMAppService.mainApp.status == .enabled
+        launchAtLogin = initialLaunchAtLogin ?? (SMAppService.mainApp.status == .enabled)
         shortcut = Self.loadShortcut(defaults, key: Self.shortcutKey)
         hintLeftShortcut = Self.loadShortcut(defaults, key: Self.hintLeftShortcutKey)
         hintRightShortcut = Self.loadShortcut(defaults, key: Self.hintRightShortcutKey)

@@ -27,6 +27,22 @@ final class FinderCommandTests: XCTestCase {
     func testCtrlNAndCtrlPMoveTheSelection() {
         XCTAssertEqual(FinderCommand.from(keyCode: 45, control: true), .moveSelection(1))
         XCTAssertEqual(FinderCommand.from(keyCode: 35, control: true), .moveSelection(-1))
+        // Non-QWERTY layouts map via charactersIgnoringModifiers regardless of physical keyCode.
+        XCTAssertEqual(
+            FinderCommand.from(keyCode: 37, modifiers: .control, charactersIgnoringModifiers: "n"),
+            .moveSelection(1)
+        )
+        XCTAssertEqual(
+            FinderCommand.from(keyCode: 15, modifiers: .control, charactersIgnoringModifiers: "p"),
+            .moveSelection(-1)
+        )
+        XCTAssertEqual(
+            FinderCommand.from(
+                keyCode: 0, modifiers: .control,
+                charactersIgnoringModifiers: "j", supportsDetailScroll: true
+            ),
+            .scrollDetail(1)
+        )
     }
 
     /// Plain N, P, J, K must reach the search field — they're ordinary typing.

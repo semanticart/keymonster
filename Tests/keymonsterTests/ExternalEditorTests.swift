@@ -268,4 +268,18 @@ final class EditorWrapperScriptTests: XCTestCase {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(status, "130")
     }
+
+    func testSigintInsideEditorDoesNotDiscardCleanExit() throws {
+        // Editor handles SIGINT itself (like vim/nvim on Ctrl-C) and later exits 0.
+        let editor = try writeExecutable("vim-like", """
+        #!/bin/sh
+        trap 'caught=1' INT
+        kill -INT $$
+        exit 0
+        """)
+        let result = try runWrapper(editor: ShellQuote.single(editor), text: "kept\n")
+
+        XCTAssertEqual(result.status, "0")
+        XCTAssertEqual(result.text, "kept\n")
+    }
 }

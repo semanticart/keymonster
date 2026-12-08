@@ -48,43 +48,14 @@ extension Shortcut {
     }
 }
 
-/// The fields of AppSettings the sheet reads, so tests can build one directly.
-struct ShortcutSheetInput {
-    var clipboard: Shortcut?
-    var appShortcuts: [AppShortcut]
-    var hintLeft: Shortcut?
-    var hintRight: Shortcut?
-    var grid: Shortcut?
-    var scroll: Shortcut?
-    var textJump: Shortcut?
-    var editInEditor: Shortcut?
-    var menuSearch: Shortcut?
-    var bookmarks: Shortcut?
-    var dismissNotifications: Shortcut?
-    var scripts: [ScriptShortcut]
-}
-
 extension ShortcutSheet {
     @MainActor
     init(settings: AppSettings) {
-        self.init(ShortcutSheetInput(
-            clipboard: settings.shortcut,
-            appShortcuts: settings.appShortcuts,
-            hintLeft: settings.hintLeftShortcut,
-            hintRight: settings.hintRightShortcut,
-            grid: settings.gridShortcut,
-            scroll: settings.scrollShortcut,
-            textJump: settings.textJumpShortcut,
-            editInEditor: settings.editInEditorShortcut,
-            menuSearch: settings.menuSearchShortcut,
-            bookmarks: settings.bookmarksShortcut,
-            dismissNotifications: settings.dismissNotificationsShortcut,
-            scripts: settings.scriptShortcuts
-        ))
+        self.init(RegisteredShortcuts(settings: settings))
     }
 
-    init(_ input: ShortcutSheetInput) {
-        let conflicts = RegisteredShortcuts(input).conflicts
+    init(_ input: RegisteredShortcuts) {
+        let conflicts = input.conflicts
 
         func entry(_ title: String, _ detail: String, _ shortcut: Shortcut?) -> Entry {
             Entry(
@@ -96,7 +67,7 @@ extension ShortcutSheet {
         }
 
         let focusEntries = Self.focusEntries(input.appShortcuts, entry: entry)
-        let scriptEntries = input.scripts.filter { !$0.isEmpty }.map {
+        let scriptEntries = input.scriptShortcuts.filter { !$0.isEmpty }.map {
             entry($0.displayName, $0.path, $0.shortcut)
         }
 

@@ -61,4 +61,15 @@ final class CaptureGeometryTests: XCTestCase {
             bounds: CGRect(x: 1440, y: 0, width: 50, height: 50), displays: [main]
         ))
     }
+
+    func testImageDrawRectPreservesEdgeClippedSubrectAlignment() {
+        let requested = CGRect(x: -50, y: 800, width: 200, height: 200)
+        let captured = CGRect(x: 0, y: 800, width: 150, height: 100)
+        let target = CGRect(x: 100, y: 100, width: 400, height: 400)
+
+        let drawRect = CaptureGeometry.imageDrawRect(
+            capturedBounds: captured, requestedBounds: requested, targetRect: target
+        )
+        XCTAssertEqual(drawRect, CGRect(x: 200, y: 100, width: 300, height: 200))
+    }
 }

@@ -19,21 +19,51 @@ enum FinderCommand: Equatable {
     static func from(
         keyCode: UInt16,
         modifiers: NSEvent.ModifierFlags,
+        charactersIgnoringModifiers: String? = nil,
         supportsDetailScroll: Bool = false
     ) -> FinderCommand? {
         let mods = modifiers.intersection(relevantModifiers)
+        if mods == .control, let character = charactersIgnoringModifiers?.lowercased() {
+            if let command = controlCommand(for: character, supportsDetailScroll: supportsDetailScroll) {
+                return command
+            }
+        }
+        return keyCodeCommand(
+            keyCode: keyCode,
+            modifiers: mods,
+            allowControlKeyCodes: charactersIgnoringModifiers == nil,
+            supportsDetailScroll: supportsDetailScroll
+        )
+    }
+
+    private static func controlCommand(for character: String, supportsDetailScroll: Bool) -> FinderCommand? {
+        switch character {
+        case "n": return .moveSelection(1)
+        case "p": return .moveSelection(-1)
+        case "j" where supportsDetailScroll: return .scrollDetail(1)
+        case "k" where supportsDetailScroll: return .scrollDetail(-1)
+        default: return nil
+        }
+    }
+
+    private static func keyCodeCommand(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        allowControlKeyCodes: Bool,
+        supportsDetailScroll: Bool
+    ) -> FinderCommand? {
         switch keyCode {
-        case 53 where mods.isEmpty || mods == .control: // Escape
+        case 53 where modifiers.isEmpty || modifiers == .control:
             return .dismiss
-        case 125 where mods.isEmpty, 45 where mods == .control: // Down / Ctrl-N
+        case 125 where modifiers.isEmpty, 45 where allowControlKeyCodes && modifiers == .control:
             return .moveSelection(1)
-        case 126 where mods.isEmpty, 35 where mods == .control: // Up / Ctrl-P
+        case 126 where modifiers.isEmpty, 35 where allowControlKeyCodes && modifiers == .control:
             return .moveSelection(-1)
-        case 38 where supportsDetailScroll && mods == .control: // Ctrl-J
+        case 38 where supportsDetailScroll && allowControlKeyCodes && modifiers == .control:
             return .scrollDetail(1)
-        case 40 where supportsDetailScroll && mods == .control: // Ctrl-K
+        case 40 where supportsDetailScroll && allowControlKeyCodes && modifiers == .control:
             return .scrollDetail(-1)
-        case 36 where mods.isEmpty, 76 where mods.isEmpty: // Return / keypad Enter
+        case 36 where modifiers.isEmpty, 76 where modifiers.isEmpty:
             return .activate
         default:
             return nil
@@ -58,6 +88,7 @@ final class FloatingPanelHost {
     private let supportsDetailScroll: Bool
     nonisolated(unsafe) private var keyMonitor: Any?
     nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
+    private var isPresented = false
 
     var onCommand: ((FinderCommand) -> Void)?
     var onHide: (() -> Void)?
@@ -74,7 +105,8 @@ final class FloatingPanelHost {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.hide()
+                guard let self, self.isPresented else { return }
+                self.hide()
             }
         }
     }
@@ -103,10 +135,12 @@ final class FloatingPanelHost {
 
         guard panel.isKeyWindow else {
             panel.orderOut(nil)
+            isPresented = false
             onHide?()
             return
         }
 
+        isPresented = true
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             // Keep `self is nil` distinct from `handle returned nil`: optional
             // chaining would flatten both to nil and leak swallowed keys.
@@ -116,6 +150,8 @@ final class FloatingPanelHost {
     }
 
     func hide() {
+        guard isPresented || panel.isVisible || keyMonitor != nil else { return }
+        isPresented = false
         removeKeyMonitor()
         if panel.isVisible {
             panel.orderOut(nil)
@@ -138,6 +174,7 @@ final class FloatingPanelHost {
         guard let command = FinderCommand.from(
             keyCode: event.keyCode,
             modifiers: event.modifierFlags,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
             supportsDetailScroll: supportsDetailScroll
         ) else {
             return event

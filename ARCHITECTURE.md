@@ -15,8 +15,9 @@ All paths are relative to `Sources/keymonster/`.
 | `FinderPanelChrome.swift`               | Shared SwiftUI panel chrome (`FinderPanelContainer`, `FinderCenteredMessage`, `FinderSelectableRow`, `FinderPanelSize`) used by all three finder panels.        |
 | `ModeCoordinator.swift`                 | `DismissibleMode` protocol and `ModeCoordinator`, ensuring at most one modal overlay or floating panel holds focus at a time.                                   |
 | `ShortcutRegistry.swift`                | Canonical `RegisteredShortcuts` snapshot shared across hotkey registration, Settings conflict warnings, and the printable shortcut cheat sheet.                   |
-| `AXElement.swift`                       | Shared `AXClient` accessibility IPC helpers with consistent messaging timeouts, finite-frame validation, and self-process exclusion.                             |
-| `Subprocess.swift`                      | Shared bounded-memory, deadlock-free subprocess runner with concurrent pipe draining and `SIGTERM` → `SIGKILL` timeout escalation.                              |
+| `AXElement.swift`                       | Shared `AXClient` accessibility IPC helpers, `AXElementRef` cycle-detection keys, and `AXElementBox` concurrency wrappers.                                     |
+| `Subprocess.swift`                      | Shared bounded-memory, deadlock-free subprocess runner with `DispatchSource` pipe draining and `SIGTERM` → `SIGKILL` process-tree timeout escalation.          |
+| `LRUCache.swift`                        | Generic fixed-capacity LRU cache supporting negative caching of optional values.                                                                                |
 | `MenuContent.swift`                     | SwiftUI content of the history panel: header, search, list + detail split, footer.                                                                              |
 | `DetailPanel.swift`                     | The right-hand preview pane that shows the selected item's full content.                                                                                        |
 | `AppIconView.swift`                     | Draws the full-color app icon in code (from `icon.svg`'s geometry) for in-app and headless use.                                                                 |
@@ -24,14 +25,17 @@ All paths are relative to `Sources/keymonster/`.
 | `UIScale.swift`                         | The single scale factor applied to the panel and its contents.                                                                                                  |
 | `Snapshot.swift`                        | Headless renderer (`keymonster snapshot`) that writes PNGs of the panel for design iteration.                                                                   |
 | `SettingsView.swift`                    | Tabbed Settings UI — one tab per feature (General, Clipboard, Focus, Clicking, Text, Menus, Palette, Notifications, Scripts), each with a description.                        |
-| `ShortcutControls.swift`                | Reusable Settings pieces: the shortcut recorder, conflict/Accessibility notices, the grouped section card, and the standard row shapes.                         |
+| `SettingsTabView.swift`                 | Shared Settings tab container and height capping so long tabs scroll instead of growing off-screen.                                                            |
+| `ShortcutControls.swift`                | Reusable Settings pieces: the shortcut recorder, conflict/registration/Accessibility notices, the grouped section card, and the standard row shapes.           |
+| `ShortcutSheet.swift`                   | Pure printable shortcut cheat-sheet model and US Letter pagination built from `RegisteredShortcuts`.                                                           |
+| `ShortcutSheetPDF.swift`                | CoreGraphics PDF renderer for the printable shortcut cheat sheet.                                                                                              |
 | `ScriptSettingsView.swift`              | The Scripts tab's rows (shortcut + script-file picker) and the last-failure notice with its Open Log button.                                                    |
 | `AppSettings.swift`                     | Persisted settings, shortcut formatting, launch-at-login registration, and conflict detection.                                                                  |
 | `Updater.swift`                         | Sparkle wrapper: daily/launch update checks, gentle reminders that badge the status item instead of stealing focus; inert in unbundled `swift run` builds.   |
 | `HotkeyManager.swift`                   | Registers/unregisters the global hotkeys (history panel, focus, hint, grid, text-jump, edit-in-editor, menu-search, palette, dismiss-notifications, and script shortcuts).           |
 | `AppFocuser.swift`                      | Focuses (or cycles through) the apps bound to a focus shortcut.                                                                                                 |
 | `ScriptRunner.swift`                    | `ScriptShortcut` model, the pure script-file→process mapping (`ScriptInvocation`), and the background `Process` launcher.                                       |
-| `ScriptLog.swift`                       | Appends script failures to `~/Library/Logs/keymonster/scripts.log` and publishes the latest one for the Scripts tab.                                            |
+| `ScriptLog.swift`                       | Appends sanitized failures off the main thread to a bounded `~/Library/Logs/keymonster/scripts.log` and publishes the latest failure per feature source.       |
 | `Paster.swift`                          | Accessibility trust check/request and `⌘V` synthesis for auto-paste.                                                                                            |
 | `Hints/HintModeController.swift`        | Orchestrates hint mode: scan → overlay → keystrokes → click.                                                                                                    |
 | `Hints/GridModeController.swift`        | Orchestrates grid mode: initial label grid → pick a cell → keyboard-position grid, zoom per keystroke → click.                                                  |
@@ -45,11 +49,25 @@ All paths are relative to `Sources/keymonster/`.
 | `Hints/HintTargets.swift`               | Pure clickability/visibility heuristics and AX↔Cocoa coordinate conversion.                                                                                     |
 | `Hints/HintScreens.swift`               | Finds the screen a target window sits on, so labels can hang just outside window edges.                                                                         |
 | `Hints/AXHintTargetFinder.swift`        | Walks the frontmost window's accessibility tree to find clickable elements.                                                                                     |
-| `Hints/HintOverlay.swift`               | Transparent click-through window that hosts the badges and the zoom panel.                                                                                      |
+| `Hints/HintOverlay.swift`               | Transparent click-through window that hosts the badges, scroll pane outlines, and zoom panel, reusing the window when bounds match.                            |
+| `Hints/OverlayWindow.swift`             | Shared click-through `.screenSaver`-level `NSWindow` factory for `HintOverlay` and `GridOverlay`.                                                              |
 | `Hints/HintOverlayView.swift`           | The overlay's drawing: badges, caret pointers, cluster washes, banner, zoom panel.                                                                              |
 | `Hints/HintGrouping.swift`              | Merges targets whose labels would collide into green area groups.                                                                                               |
 | `Hints/HintZoom.swift`                  | Geometry of the zoomed view: panel placement, magnification, label spots.                                                                                       |
 | `Hints/WindowCapture.swift`             | Screenshots the region beneath the overlay for the zoomed view.                                                                                                 |
+| `Hints/ScreenGrab.swift`                | ScreenCaptureKit region grabber and tested display-clipping geometry (`CaptureGeometry`).                                                                     |
+| `Hints/AXPrewarmer.swift`               | Pre-warms Chromium/Electron apps' accessibility trees on activation so hint mode opens faster.                                                                 |
+| `Hints/WebApp.swift`                    | Classifies web-backed (Chromium/Electron) apps for pre-warming and AX tenacity retries.                                                                        |
+| `Hints/ScrollModeController.swift`      | Orchestrates scroll mode: async pane scan → optional pane pick → `J`/`K` smooth scrolling.                                                                     |
+| `Hints/AXScrollPaneFinder.swift`        | Walks the frontmost window's accessibility tree off the main thread to find visible scrollable panes.                                                          |
+| `Hints/ScrollAnimator.swift`          | Pure scroll-step smoothing arithmetic for continuous wheel motion.                                                                                             |
+| `Hints/ScrollWheel.swift`               | Scroll-mode activation rules and `CGEvent` scroll-wheel synthesis.                                                                                             |
+| `Hints/ScrollDomainRule.swift`          | Pure per-site browser rule that picks the biggest scrollable pane for saved hostnames.                                                                         |
+| `Hints/ScrollDomainsEditor.swift`       | Settings UI for editing `AppSettings.largestScrollDomains`.                                                                                                    |
+| `Hints/ExperimentalHintsSection.swift`  | Mouse tab toggles for experimental hint-alignment options.                                                                                                     |
+| `Hints/TmuxPanes.swift`                 | Parses tmux client/pane layouts and computes per-pane frames inside kitty for scroll mode.                                                                     |
+| `Hints/KittyPadding.swift`              | Measures and caches kitty's `window_padding_width` via `kitty +runpy` and `TIOCGWINSZ` pixel dimensions.                                                     |
+| `Hints/TerminalPaths.swift`             | Pure regex candidate finder and filesystem resolver for `:line:col`-aware file paths on terminal grids.                                                        |
 | `Hints/HintKeyClassifier.swift`         | `HintKeyEvent` plus the keystroke→event rules for the capture panel (pure, tested).                                                                             |
 | `Hints/HintKeyPanel.swift`              | How the modes read keystrokes: an invisible non-activating key panel takes key focus and receives them via the responder chain — immune to Secure Keyboard Entry, needs no permission of its own. |
 | `Hints/MouseClicker.swift`              | Synthesizes left/right clicks at a target's center.                                                                                                             |
@@ -65,7 +83,10 @@ All paths are relative to `Sources/keymonster/`.
 | `Editor/ExternalEditor.swift`           | The pure half of Edit in Editor: file round-trip (one trailing newline), paragraph-aware whole-text read (Chromium's value drops blank lines), `$EDITOR` resolution order, the wrapper script, and per-terminal launch args. Fully tested. |
 | `Editor/EditorSessionRunner.swift`      | Shared private temp-dir, wrapper-script, direct/terminal launch, status-file/termination polling, and cleanup runner used by `ExternalEditorController` and `BookmarksEditorController`. |
 | `Editor/ExternalEditorController.swift` | Orchestrates Edit in Editor: capture the focused field, run the editor (directly for GUI editors, in a terminal for the rest), and write the result back on a clean exit. Its live edges are injectable (`Dependencies`), and the whole flow is tested against a fake field. |
-| `Editor/LoginShellEnvironment.swift`    | Reads the user's login-shell environment (`$PATH`, `$EDITOR`) by running their shell, since a menu-bar app inherits none of their profile.                        |
+| `Editor/LoginShellEnvironment.swift`    | Reads and caches the user's login-shell environment (`$PATH`, `$EDITOR`), coalescing concurrent cold loads.                                                   |
+| `Editor/TerminalOpener.swift`           | `TerminalInstance` protocol and Launch Services launcher for running wrapper scripts in terminals.                                                             |
+| `Editor/EmojiNames.swift`               | Maps Slack's AX emoji descriptions back into short names for Edit in Editor.                                                                                   |
+| `Editor/EmojiNamesTable.swift`          | Generated emoji short-name lookup table used by `EmojiNames`.                                                                                                  |
 | `Editor/EditorSettingsSection.swift`    | The Text tab's Edit in Editor controls: shortcut, editor command, terminal-app pick, and the latest failure.                                                    |
 | `Hints/TextOccurrences.swift`           | Pure occurrence search over the `AXTextTree` protocol: native path (bounds on the field) with a leaf-node fallback for web content.                             |
 | `MenuFinder/MenuBarItem.swift`          | The `MenuBarItem` value type plus the pure fuzzy matcher (`FuzzyMatch`) and ranked filter (`MenuItemFilter`) — no AppKit, fully tested.                         |
@@ -89,6 +110,14 @@ All paths are relative to `Sources/keymonster/`.
 | `Notifications/NotificationDismisser.swift` | The live edge: reads Notification Center's windows via AX (not its menu bar) and presses the targets; debug-only `describeTargets` backs `keymonster notifscan`, a side-effect-free check. |
 | `Notifications/NotificationsSettingsSection.swift` | The Notifications tab: the dismiss shortcut and what it does. |
 | `AppPicker.swift`                       | AppKit bridges for choosing an app and fetching its icon, used by the focus-shortcut editor.                                                                    |
+| `AXDump.swift`                          | Debug-only `axdump` and `scrollscan` CLI helpers for inspecting live AX trees and scroll panes.                                                                |
+| `HintScanRunner.swift`                  | Debug-only `hintscan` CLI helper that traces hint-target AX passes against web apps.                                                                           |
+| `KeySim.swift`                          | Debug-only `keysim` CLI runner for synthesizing keystrokes and captures in live integration tests.                                                             |
+| `Screencast.swift`                      | Debug-only headless hero screencast frame recorder (`keymonster screencast`).                                                                                  |
+| `ScreencastDemo.swift`                  | Debug-only seeded demo window geometry and fixtures for `Screencast`.                                                                                          |
+| `ScreencastEditor.swift`                | Debug-only Edit-in-Editor scene played by `Screencast`.                                                                                                        |
+| `ScreencastScroll.swift`                | Debug-only Scroll-mode scene played by `Screencast`.                                                                                                           |
+| `ScreencastTextJump.swift`              | Debug-only Text-jump scene played by `Screencast`.                                                                                                             |
 
 The persistence layer is kept behind the narrow `ClipStore` protocol so
 `ClipboardHistory` can be tested against an in-memory SQLite store
