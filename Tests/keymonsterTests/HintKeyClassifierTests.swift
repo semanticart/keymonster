@@ -42,25 +42,7 @@ final class HintKeyClassifierTests: XCTestCase {
         let classifier = HintKeyClassifier()
         XCTAssertNil(classifier.classify(keyEvent("c", keyCode: 8, modifiers: .command)))
         XCTAssertNil(classifier.classify(keyEvent("c", keyCode: 8, modifiers: .control)))
-    }
-
-    func testControlKeyIsReportedOnlyWhenAccepted() {
-        var classifier = HintKeyClassifier()
-        classifier.acceptsControl = true
-        XCTAssertEqual(
-            classifier.classify(keyEvent("d", keyCode: 2, modifiers: .control)),
-            .letter("d", shifted: false, control: true)
-        )
-        XCTAssertEqual(
-            classifier.classify(keyEvent("d", keyCode: 2, modifiers: [.control, .shift])),
-            .letter("d", shifted: true, control: true)
-        )
-        XCTAssertNil(
-            classifier.classify(keyEvent("d", keyCode: 2, modifiers: [.control, .command]))
-        )
-        XCTAssertNil(
-            classifier.classify(keyEvent("d", keyCode: 2, modifiers: [.control, .option]))
-        )
+        XCTAssertNil(classifier.classify(keyEvent("c", keyCode: 8, modifiers: .option)))
     }
 
     func testEnterOnlyCountsWhenAccepted() {

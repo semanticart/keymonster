@@ -16,7 +16,7 @@ struct LabelSession {
         /// Left the zoom; the group badges are current again.
         case zoomOut
         /// A full label matched: act on `anchors[index]`.
-        case commit(index: Int, shifted: Bool, control: Bool = false)
+        case commit(index: Int, shifted: Bool)
         /// The keystroke names no label; ignore it (with a beep).
         case reject
         /// Backspace with nothing typed and no zoom to leave — the session has
@@ -55,10 +55,10 @@ struct LabelSession {
         selection = HintSelection(labels: groupLabels)
     }
 
-    mutating func type(_ letter: Character, shifted: Bool, control: Bool = false) -> Effect {
+    mutating func type(_ letter: Character, shifted: Bool) -> Effect {
         switch selection.type(letter) {
         case .matched(let index):
-            return picked(index, shifted: shifted, control: control)
+            return picked(index, shifted: shifted)
         case .pending:
             return .updateTyped(selection.typed)
         case .rejected:
@@ -83,13 +83,13 @@ struct LabelSession {
 
     /// A full label was typed: inside the zoom it names a member; outside it
     /// names a group, which either commits (single) or zooms in (cluster).
-    private mutating func picked(_ index: Int, shifted: Bool, control: Bool) -> Effect {
+    private mutating func picked(_ index: Int, shifted: Bool) -> Effect {
         if let zoomed {
-            return .commit(index: zoomed.members[index], shifted: shifted, control: control)
+            return .commit(index: zoomed.members[index], shifted: shifted)
         }
         let group = groups[index]
         guard group.isCluster else {
-            return .commit(index: group.members[0], shifted: shifted, control: control)
+            return .commit(index: group.members[0], shifted: shifted)
         }
         zoomed = group
         let memberFrames = group.members.map { anchors[$0] }

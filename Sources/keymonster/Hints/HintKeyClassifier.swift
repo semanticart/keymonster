@@ -2,8 +2,8 @@ import AppKit
 
 /// One keystroke's meaning while a mode is showing.
 enum HintKeyEvent: Equatable {
-    case letter(Character, shifted: Bool, control: Bool = false)
-    case controlChanged(Bool)
+    case letter(Character, shifted: Bool)
+    case shiftChanged(Bool)
     case escape
     case backspace
     /// Return or keypad Enter. Only produced when the classifier's
@@ -31,9 +31,9 @@ struct HintKeyClassifier {
     /// filtered to hint letters — text-jump mode's target character can be
     /// anything typed.
     var reportsRawCharacters = false
-    /// When on, Control-modified letters are reported with `control: true`
-    /// instead of cancelling the mode (hint mode's Ctrl-held intents).
-    var acceptsControl = false
+    /// When on, Shift press/release updates are reported as `.shiftChanged`
+    /// (hint mode's Shift-held intent indicator).
+    var reportsShiftChanges = false
 
     /// nil means the keystroke isn't hint input (chorded, non-letter); the
     /// caller reports `.cancel` so the mode dismisses.
@@ -47,11 +47,7 @@ struct HintKeyClassifier {
         if acceptsEnter, event.keyCode == 36 || event.keyCode == 76 { // Return, keypad Enter
             return .enter(shifted: flags.contains(.shift))
         }
-        if flags.contains(.command) || flags.contains(.option) {
-            return nil
-        }
-        let control = flags.contains(.control)
-        if control && !acceptsControl {
+        if flags.contains(.command) || flags.contains(.control) || flags.contains(.option) {
             return nil
         }
         guard let characters = event.charactersIgnoringModifiers,
@@ -69,12 +65,12 @@ struct HintKeyClassifier {
                   !(0xF700...0xF8FF).contains(scalar.value) else {
                 return nil
             }
-            return .letter(character, shifted: flags.contains(.shift), control: control)
+            return .letter(character, shifted: flags.contains(.shift))
         }
         guard let letter = characters.lowercased().first,
               letter.isASCII, letter.isLetter || extraCharacters.contains(letter) else {
             return nil
         }
-        return .letter(letter, shifted: flags.contains(.shift), control: control)
+        return .letter(letter, shifted: flags.contains(.shift))
     }
 }

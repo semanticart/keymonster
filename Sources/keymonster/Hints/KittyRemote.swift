@@ -306,7 +306,7 @@ enum KittyLinkScanner {
 
     /// Hands a picked file to the user's script: path as `$1`, and the line and
     /// column, when the output gave them, in `KEYMONSTER_LINE`/`KEYMONSTER_COLUMN`.
-    /// When triggered via a Control-held intent, `KEYMONSTER_INTENT` names the
+    /// When triggered via a Shift-held intent, `KEYMONSTER_INTENT` names the
     /// chosen intent and `KEYMONSTER_KITTY_SOCKET` carries the focused kitty's
     /// remote-control socket when available.
     static func open(

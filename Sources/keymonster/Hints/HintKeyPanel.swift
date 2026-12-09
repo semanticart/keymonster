@@ -25,7 +25,7 @@ final class HintKeyPanel {
 
     private var panel: KeyCapturePanel?
     private var mouseMonitors: [Any] = []
-    private var controlHeld = false
+    private var shiftHeld = false
 
     /// Puts up the capture panel and takes key focus. No permission to lack,
     /// so it only fails if AppKit refuses key status outright (system dialogs
@@ -48,7 +48,7 @@ final class HintKeyPanel {
             return false
         }
         self.panel = panel
-        self.controlHeld = NSEvent.modifierFlags.contains(.control)
+        self.shiftHeld = NSEvent.modifierFlags.contains(.shift)
 
         // A real click anywhere dismisses the mode. Global for clicks landing
         // in other apps, local for clicks on our own windows. (Synthesized
@@ -77,7 +77,7 @@ final class HintKeyPanel {
     func stop() {
         mouseMonitors.forEach { NSEvent.removeMonitor($0) }
         mouseMonitors = []
-        controlHeld = false
+        shiftHeld = false
         guard let panel else { return }
         // Detach callbacks before orderOut: tearing down makes the panel
         // resign key, which must not re-enter the mode's dismiss.
@@ -89,11 +89,11 @@ final class HintKeyPanel {
     }
 
     private func handleFlagsChanged(_ event: NSEvent) {
-        guard classifier.acceptsControl else { return }
-        let held = event.modifierFlags.contains(.control)
-        guard held != controlHeld else { return }
-        controlHeld = held
-        handler?(.controlChanged(held))
+        guard classifier.reportsShiftChanges else { return }
+        let held = event.modifierFlags.contains(.shift)
+        guard held != shiftHeld else { return }
+        shiftHeld = held
+        handler?(.shiftChanged(held))
     }
 
     private func handleKey(_ event: NSEvent) {

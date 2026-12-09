@@ -41,7 +41,7 @@ private final class FakeHintOverlay: HintOverlayPresenting {
     private(set) var banners: [String] = []
     private(set) var typedUpdates: [String] = []
     private(set) var effects: [LabelSession.Effect] = []
-    private(set) var controlHeldUpdates: [Bool] = []
+    private(set) var shiftHeldUpdates: [Bool] = []
     private(set) var shownPopovers: [ShownPopover] = []
     private(set) var hidePopoverCount = 0
     private(set) var hideCount = 0
@@ -79,8 +79,8 @@ private final class FakeHintOverlay: HintOverlayPresenting {
         effects.append(.zoomIn(area: area, memberFrames: memberFrames, labels: labels))
     }
 
-    func setControlHeld(_ held: Bool) {
-        controlHeldUpdates.append(held)
+    func setShiftHeld(_ held: Bool) {
+        shiftHeldUpdates.append(held)
     }
 
     func showIntentPopover(

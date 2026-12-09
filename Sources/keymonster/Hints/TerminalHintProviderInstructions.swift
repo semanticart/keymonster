@@ -59,7 +59,7 @@ enum TerminalHintProviderInstructions {
           - `summary`: optional short header text for the popover (defaults to `value`).
           - `kind`: optional override for the popover kind pill.
           - `defaultAction`: optional `{ copy: true | string } | { url: string } | { actor: path }` \
-        run when the hint label is typed without holding Ctrl. When omitted, typing the label \
+        run when the hint label is typed without holding Shift. When omitted, typing the label \
         opens the action popover directly.
           - `actions`: optional array of `{ actionKey, actionLabel, subtitle?, actor? | url? | copy? }`. \
         If omitted, top-level or item-level `actionKey`, `actionLabel`, and `actor` are used.

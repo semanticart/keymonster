@@ -52,7 +52,7 @@ final class HintModeController {
 
     init(dependencies: Dependencies = Dependencies()) {
         self.deps = dependencies
-        keyInput.classifier.acceptsControl = true
+        keyInput.classifier.reportsShiftChanges = true
         keyInput.handler = { [weak self] key in self?.handle(key) }
     }
 
@@ -149,7 +149,7 @@ final class HintModeController {
             windowFrame: windowFrame,
             banner: terminal.issue.map { "Kitty link hints: \($0.detail)" }
         )
-        overlay.setControlHeld(deps.isControlHeld())
+        overlay.setShiftHeld(deps.isShiftHeld())
         log.debug(
             "hint mode active with \(targets.count) targets in \(labels.groups.count) groups"
         )
@@ -188,19 +188,19 @@ final class HintModeController {
             // Hint mode leaves the tap's `acceptsEnter` off, so Return never
             // arrives here; dismissing is the sane fallback if it somehow does.
             dismiss()
-        case .controlChanged(let held):
+        case .shiftChanged(let held):
             if session?.pendingIntent == nil {
-                overlay.setControlHeld(held)
+                overlay.setShiftHeld(held)
             }
         case .backspace:
             if session?.pendingIntent != nil {
                 session?.pendingIntent = nil
                 overlay.hideIntentPopover()
-                overlay.setControlHeld(deps.isControlHeld())
+                overlay.setShiftHeld(deps.isShiftHeld())
             } else {
                 apply(session?.labels.backspace())
             }
-        case .letter(let letter, let shifted, let control):
+        case .letter(let letter, let shifted):
             if let pending = session?.pendingIntent {
                 guard let intent = pending.intents.first(where: { $0.key == letter }),
                       let session else {
@@ -209,7 +209,7 @@ final class HintModeController {
                 }
                 execute(intent, in: session)
             } else {
-                apply(session?.labels.type(letter, shifted: shifted, control: control))
+                apply(session?.labels.type(letter, shifted: shifted))
             }
         }
     }
@@ -217,10 +217,10 @@ final class HintModeController {
     private func apply(_ effect: LabelSession.Effect?) {
         guard let effect else { return }
         switch effect {
-        case .commit(let index, let shifted, let control):
+        case .commit(let index, let shifted):
             guard let session else { return }
             let target = session.targets[index]
-            if control {
+            if shifted && !HintIntents.forTarget(target).isEmpty {
                 openIntentPopover(for: target, targetIndex: index, in: session)
                 return
             }
@@ -315,7 +315,7 @@ private extension HintModeController {
             target: target, label: displayLabel, intents: intents
         )
         let header = HintIntents.header(for: target)
-        overlay.setControlHeld(false)
+        overlay.setShiftHeld(false)
         overlay.showIntentPopover(
             target: target.frame,
             kindLabel: header.kindLabel,

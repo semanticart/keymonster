@@ -25,7 +25,7 @@ protocol HintOverlayPresenting: AnyObject {
     func update(typed: String)
     func apply(_ effect: LabelSession.Effect)
     func zoomIn(area: CGRect, memberFrames: [CGRect], labels: [String], hasIntents: [Bool])
-    func setControlHeld(_ held: Bool)
+    func setShiftHeld(_ held: Bool)
     func showIntentPopover(
         target: CGRect,
         kindLabel: String,
@@ -121,8 +121,8 @@ extension HintModeController {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
         }
-        var isControlHeld: @MainActor () -> Bool = {
-            NSEvent.modifierFlags.contains(.control)
+        var isShiftHeld: @MainActor () -> Bool = {
+            NSEvent.modifierFlags.contains(.shift)
         }
         var filePathScript: @MainActor () -> String = {
             AppSettings.shared.filePathScript.trimmingCharacters(in: .whitespaces)

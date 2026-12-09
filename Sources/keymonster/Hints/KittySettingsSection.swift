@@ -35,7 +35,7 @@ struct KittySettingsSection: View {
                 + "resolved against the window's directory) are hinted too, and picking one "
                 + "runs the script with the absolute path as its argument. A `:line:column` "
                 + "suffix arrives in $KEYMONSTER_LINE and $KEYMONSTER_COLUMN. "
-                + "Hold Control while typing a label to open target intents: `y` copies a URL "
+                + "Hold Shift while typing a label to open target intents: `y` copies a URL "
                 + "to the clipboard, and for file paths `w` (`kitty-window`) or `s` (`tmux-session`) "
                 + "arrives in $KEYMONSTER_INTENT alongside $KEYMONSTER_KITTY_SOCKET."
         ) {

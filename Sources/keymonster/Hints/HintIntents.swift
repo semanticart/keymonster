@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// An alternate action available for a hint target when Control is held while
+/// An alternate action available for a hint target when Shift is held while
 /// typing its label.
 struct HintIntent: Equatable {
     enum Action: Equatable {
@@ -16,7 +16,7 @@ struct HintIntent: Equatable {
     let action: Action
 }
 
-/// Maps hint targets to their Control-held intents and popover header metadata.
+/// Maps hint targets to their Shift-held intents and popover header metadata.
 enum HintIntents {
     struct Header: Equatable {
         let kindLabel: String

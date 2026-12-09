@@ -121,191 +121,161 @@ final class HintIntentControllerTests: XCTestCase {
         }
     }
 
-    func testHintModeControlOnURLOpensIntentPopoverAndCopiesURLOnY() async {
+    private struct TestHarness {
+        let controller: HintModeController
+        let keyInput: IntentTestKeyCapture
+        let overlay: IntentTestOverlay
+    }
+
+    private func makeController(
+        targets: [HintTarget],
+        isShiftHeld: @escaping @MainActor () -> Bool = { false },
+        onCopy: @escaping @MainActor (String) -> Void = { _ in },
+        onURL: @escaping @MainActor (String) -> Void = { _ in },
+        onFile: @escaping @MainActor (FileTarget, String, String?) -> Void = { _, _, _ in },
+        onClick: @escaping @MainActor (MouseClicker.Button) -> Void = { _ in },
+        onBeep: @escaping @MainActor () -> Void = {}
+    ) -> TestHarness {
         let keyInput = IntentTestKeyCapture()
         let overlay = IntentTestOverlay()
+        var deps = HintModeController.Dependencies()
+        deps.overlay = overlay
+        deps.keyInput = keyInput
+        deps.isTrusted = { true }
+        deps.beep = onBeep
+        deps.frontmostApp = { NSRunningApplication.current }
+        deps.scanAX = { AXHintTargetFinder.Scan(targets: targets, windowFrame: self.windowFrame) }
+        deps.scanTerminal = { _, _ in KittyLinkScanner.Outcome() }
+        deps.screenBounds = { $0 }
+        deps.centerSmallHints = { false }
+        deps.isShiftHeld = isShiftHeld
+        deps.filePathScript = { "/Users/ship/.bin/open-in-nvim" }
+        deps.copyToClipboard = onCopy
+        deps.openURL = { url, _ in onURL(url) }
+        deps.openFile = { file, script, intent, _ in onFile(file, script, intent) }
+        deps.click = { _, button in onClick(button) }
+        return TestHarness(
+            controller: HintModeController(dependencies: deps), keyInput: keyInput, overlay: overlay
+        )
+    }
+
+    func testHintModeShiftOnURLOpensIntentPopoverAndCopiesURLOnY() async {
         let urlFrame = CGRect(x: 100, y: 120, width: 220, height: 18)
         let axFrame = CGRect(x: 20, y: 20, width: 20, height: 20)
         var copied: [String] = []
         var openedURLs: [String] = []
+        let harness = makeController(
+            targets: [
+                HintTarget(frame: axFrame),
+                HintTarget(frame: urlFrame, linkURL: "https://example.com/pr/42")
+            ],
+            onCopy: { copied.append($0) },
+            onURL: { openedURLs.append($0) }
+        )
+        XCTAssertTrue(harness.keyInput.classifier.reportsShiftChanges)
+        harness.controller.toggle(button: .left)
+        await waitUntil { !harness.overlay.shownLabels.isEmpty }
 
-        var deps = HintModeController.Dependencies()
-        deps.overlay = overlay
-        deps.keyInput = keyInput
-        deps.isTrusted = { true }
-        deps.beep = {}
-        deps.frontmostApp = { NSRunningApplication.current }
-        deps.scanAX = {
-            AXHintTargetFinder.Scan(
-                targets: [
-                    HintTarget(frame: axFrame),
-                    HintTarget(frame: urlFrame, linkURL: "https://example.com/pr/42")
-                ],
-                windowFrame: self.windowFrame
-            )
-        }
-        deps.scanTerminal = { _, _ in KittyLinkScanner.Outcome() }
-        deps.screenBounds = { $0 }
-        deps.centerSmallHints = { false }
-        deps.isControlHeld = { false }
-        deps.copyToClipboard = { copied.append($0) }
-        deps.openURL = { url, _ in openedURLs.append(url) }
+        XCTAssertEqual(harness.overlay.shownHasIntents, [false, true])
+        harness.keyInput.send(.shiftChanged(true))
+        XCTAssertEqual(harness.overlay.shiftHeldUpdates.last, true)
 
-        let controller = HintModeController(dependencies: deps)
-        XCTAssertTrue(keyInput.classifier.acceptsControl)
-        controller.toggle(button: .left)
-        await waitUntil { !overlay.shownLabels.isEmpty }
-
-        XCTAssertEqual(overlay.shownHasIntents, [false, true])
-        keyInput.send(.controlChanged(true))
-        XCTAssertEqual(overlay.controlHeldUpdates.last, true)
-
-        let urlLabel = overlay.shownLabels[1]
+        let urlLabel = harness.overlay.shownLabels[1]
         for (offset, char) in urlLabel.enumerated() {
-            keyInput.send(.letter(char, shifted: false, control: offset == urlLabel.count - 1))
+            harness.keyInput.send(.letter(char, shifted: offset == urlLabel.count - 1))
         }
+        XCTAssertTrue(harness.controller.isActive)
+        XCTAssertEqual(harness.overlay.shownPopovers.count, 1)
+        XCTAssertEqual(harness.overlay.shownPopovers[0].kindLabel, "URL")
+        XCTAssertEqual(harness.overlay.shownPopovers[0].targetSummary, "example.com/pr/42")
+        XCTAssertEqual(harness.overlay.shiftHeldUpdates.last, false)
 
-        XCTAssertTrue(controller.isActive)
-        XCTAssertEqual(overlay.shownPopovers.count, 1)
-        XCTAssertEqual(overlay.shownPopovers[0].kindLabel, "URL")
-        XCTAssertEqual(overlay.shownPopovers[0].targetSummary, "example.com/pr/42")
-        XCTAssertEqual(overlay.controlHeldUpdates.last, false)
-
-        keyInput.send(.letter("y", shifted: false, control: true))
-        XCTAssertFalse(controller.isActive)
+        harness.keyInput.send(.letter("y", shifted: true))
+        XCTAssertFalse(harness.controller.isActive)
         XCTAssertEqual(copied, ["https://example.com/pr/42"])
         XCTAssertTrue(openedURLs.isEmpty)
     }
 
-    func testHintModeControlOnFileDispatchesKittyWindowAndTmuxSessionIntents() async {
-        let keyInput = IntentTestKeyCapture()
-        let overlay = IntentTestOverlay()
+    func testHintModeShiftOnFileDispatchesKittyWindowAndTmuxSessionIntents() async {
         let file = FileTarget(path: "/Users/ship/src/app.swift", line: 88, column: 4)
         var openedFiles: [OpenedFileCall] = []
+        let harness = makeController(
+            targets: [HintTarget(frame: CGRect(x: 40, y: 90, width: 160, height: 16), file: file)],
+            onFile: { openedFiles.append(OpenedFileCall(file: $0, script: $1, intent: $2)) }
+        )
 
-        var deps = HintModeController.Dependencies()
-        deps.overlay = overlay
-        deps.keyInput = keyInput
-        deps.isTrusted = { true }
-        deps.beep = {}
-        deps.frontmostApp = { NSRunningApplication.current }
-        deps.scanAX = {
-            AXHintTargetFinder.Scan(
-                targets: [HintTarget(frame: CGRect(x: 40, y: 90, width: 160, height: 16), file: file)],
-                windowFrame: self.windowFrame
-            )
-        }
-        deps.scanTerminal = { _, _ in KittyLinkScanner.Outcome() }
-        deps.screenBounds = { $0 }
-        deps.centerSmallHints = { false }
-        deps.isControlHeld = { false }
-        deps.filePathScript = { "/Users/ship/bin/open-in-nvim" }
-        deps.openFile = { file, script, intent, _ in
-            openedFiles.append(OpenedFileCall(file: file, script: script, intent: intent))
-        }
-
-        let controller = HintModeController(dependencies: deps)
         let cases: [(key: Character, intent: String)] = [("w", "kitty-window"), ("s", "tmux-session")]
         for entry in cases {
-            controller.toggle(button: .left)
-            await waitUntil { !overlay.shownLabels.isEmpty }
-            let label = overlay.shownLabels[0]
-            keyInput.send(.letter(label.first!, shifted: false, control: true))
-            keyInput.send(.letter(entry.key, shifted: false, control: false))
-            XCTAssertFalse(controller.isActive)
+            harness.controller.toggle(button: .left)
+            await waitUntil { !harness.overlay.shownLabels.isEmpty }
+            let label = harness.overlay.shownLabels[0]
+            harness.keyInput.send(.letter(label.first!, shifted: true))
+            harness.keyInput.send(.letter(entry.key, shifted: false))
+            XCTAssertFalse(harness.controller.isActive)
             XCTAssertEqual(openedFiles.last?.file, file)
-            XCTAssertEqual(openedFiles.last?.script, "/Users/ship/bin/open-in-nvim")
+            XCTAssertEqual(openedFiles.last?.script, "/Users/ship/.bin/open-in-nvim")
             XCTAssertEqual(openedFiles.last?.intent, entry.intent)
         }
     }
 
-    func testHintModeIntentPopoverRejectsUnknownAndUnwindsOnBackspace() async {
-        let keyInput = IntentTestKeyCapture()
-        let overlay = IntentTestOverlay()
+    func testHintModePopoverUnwindsOnBackspaceAndRejectsUnknown() async {
         let file = FileTarget(path: "/Users/ship/src/Makefile", line: 10, column: nil)
         var beeps = 0
-        var controlHeld = false
+        var shiftHeld = false
         var openedFiles: [String?] = []
+        let harness = makeController(
+            targets: [HintTarget(frame: CGRect(x: 40, y: 90, width: 100, height: 16), file: file)],
+            isShiftHeld: { shiftHeld },
+            onFile: { _, _, intent in openedFiles.append(intent) },
+            onBeep: { beeps += 1 }
+        )
 
-        var deps = HintModeController.Dependencies()
-        deps.overlay = overlay
-        deps.keyInput = keyInput
-        deps.isTrusted = { true }
-        deps.beep = { beeps += 1 }
-        deps.frontmostApp = { NSRunningApplication.current }
-        deps.scanAX = {
-            AXHintTargetFinder.Scan(
-                targets: [
-                    HintTarget(frame: CGRect(x: 40, y: 90, width: 100, height: 16), file: file),
-                    HintTarget(frame: CGRect(x: 40, y: 140, width: 60, height: 20))
-                ],
-                windowFrame: self.windowFrame
-            )
-        }
-        deps.scanTerminal = { _, _ in KittyLinkScanner.Outcome() }
-        deps.screenBounds = { $0 }
-        deps.centerSmallHints = { false }
-        deps.isControlHeld = { controlHeld }
-        deps.filePathScript = { "/Users/ship/bin/open-in-nvim" }
-        deps.openFile = { _, _, intent, _ in openedFiles.append(intent) }
+        harness.controller.toggle(button: .left)
+        await waitUntil { !harness.overlay.shownLabels.isEmpty }
+        let fileLabel = Character(harness.overlay.shownLabels[0])
+        shiftHeld = true
+        harness.keyInput.send(.letter(fileLabel, shifted: true))
+        XCTAssertEqual(harness.overlay.shownPopovers.count, 1)
 
-        let controller = HintModeController(dependencies: deps)
-        controller.toggle(button: .left)
-        await waitUntil { !overlay.shownLabels.isEmpty }
-
-        keyInput.send(.letter(Character(overlay.shownLabels[1]), shifted: false, control: true))
+        harness.keyInput.send(.letter("z", shifted: false))
         XCTAssertEqual(beeps, 1)
-        XCTAssertTrue(controller.isActive)
-        XCTAssertTrue(overlay.shownPopovers.isEmpty)
+        XCTAssertTrue(harness.controller.isActive)
 
-        let fileLabel = Character(overlay.shownLabels[0])
-        controlHeld = true
-        keyInput.send(.letter(fileLabel, shifted: false, control: true))
-        XCTAssertEqual(overlay.shownPopovers.count, 1)
+        harness.keyInput.send(.backspace)
+        XCTAssertEqual(harness.overlay.hidePopoverCount, 1)
+        XCTAssertEqual(harness.overlay.shiftHeldUpdates.last, true)
+        XCTAssertTrue(harness.controller.isActive)
 
-        keyInput.send(.letter("z", shifted: false, control: false))
-        XCTAssertEqual(beeps, 2)
-        XCTAssertTrue(controller.isActive)
-
-        keyInput.send(.backspace)
-        XCTAssertEqual(overlay.hidePopoverCount, 1)
-        XCTAssertEqual(overlay.controlHeldUpdates.last, true)
-        XCTAssertTrue(controller.isActive)
-
-        keyInput.send(.letter(fileLabel, shifted: false, control: false))
+        harness.keyInput.send(.letter(fileLabel, shifted: false))
         XCTAssertEqual(openedFiles, [nil])
-        XCTAssertFalse(controller.isActive)
+        XCTAssertFalse(harness.controller.isActive)
+    }
+
+    func testHintModeShiftOnPlainTargetStillClicksOppositeButton() async {
+        var clicks: [MouseClicker.Button] = []
+        let harness = makeController(
+            targets: [HintTarget(frame: CGRect(x: 40, y: 140, width: 60, height: 20))],
+            onClick: { clicks.append($0) }
+        )
+        harness.controller.toggle(button: .left)
+        await waitUntil { !harness.overlay.shownLabels.isEmpty }
+        harness.keyInput.send(.letter(Character(harness.overlay.shownLabels[0]), shifted: true))
+        XCTAssertFalse(harness.controller.isActive)
+        XCTAssertEqual(clicks, [.right])
+        XCTAssertTrue(harness.overlay.shownPopovers.isEmpty)
     }
 
     func testHintModeIntentPopoverDismissesOnEscape() async {
-        let keyInput = IntentTestKeyCapture()
-        let overlay = IntentTestOverlay()
         let file = FileTarget(path: "/Users/ship/src/Makefile", line: 10, column: nil)
-
-        var deps = HintModeController.Dependencies()
-        deps.overlay = overlay
-        deps.keyInput = keyInput
-        deps.isTrusted = { true }
-        deps.beep = {}
-        deps.frontmostApp = { NSRunningApplication.current }
-        deps.scanAX = {
-            AXHintTargetFinder.Scan(
-                targets: [HintTarget(frame: CGRect(x: 40, y: 90, width: 100, height: 16), file: file)],
-                windowFrame: self.windowFrame
-            )
-        }
-        deps.scanTerminal = { _, _ in KittyLinkScanner.Outcome() }
-        deps.screenBounds = { $0 }
-        deps.centerSmallHints = { false }
-        deps.isControlHeld = { false }
-
-        let controller = HintModeController(dependencies: deps)
-        controller.toggle(button: .left)
-        await waitUntil { !overlay.shownLabels.isEmpty }
-        keyInput.send(.letter(Character(overlay.shownLabels[0]), shifted: false, control: true))
-        XCTAssertEqual(overlay.shownPopovers.count, 1)
-        keyInput.send(.escape)
-        XCTAssertFalse(controller.isActive)
+        let harness = makeController(
+            targets: [HintTarget(frame: CGRect(x: 40, y: 90, width: 100, height: 16), file: file)]
+        )
+        harness.controller.toggle(button: .left)
+        await waitUntil { !harness.overlay.shownLabels.isEmpty }
+        harness.keyInput.send(.letter(Character(harness.overlay.shownLabels[0]), shifted: true))
+        XCTAssertEqual(harness.overlay.shownPopovers.count, 1)
+        harness.keyInput.send(.escape)
+        XCTAssertFalse(harness.controller.isActive)
     }
 }
 
@@ -337,7 +307,7 @@ private final class IntentTestOverlay: HintOverlayPresenting {
 
     private(set) var shownLabels: [String] = []
     private(set) var shownHasIntents: [Bool] = []
-    private(set) var controlHeldUpdates: [Bool] = []
+    private(set) var shiftHeldUpdates: [Bool] = []
     private(set) var shownPopovers: [ShownPopover] = []
     private(set) var hidePopoverCount = 0
 
@@ -357,7 +327,7 @@ private final class IntentTestOverlay: HintOverlayPresenting {
     func update(typed: String) {}
     func apply(_ effect: LabelSession.Effect) {}
     func zoomIn(area: CGRect, memberFrames: [CGRect], labels: [String], hasIntents: [Bool]) {}
-    func setControlHeld(_ held: Bool) { controlHeldUpdates.append(held) }
+    func setShiftHeld(_ held: Bool) { shiftHeldUpdates.append(held) }
 
     func showIntentPopover(
         target: CGRect,

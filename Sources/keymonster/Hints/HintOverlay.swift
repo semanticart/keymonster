@@ -161,8 +161,8 @@ final class HintOverlay {
         view?.typed = typed
     }
 
-    func setControlHeld(_ held: Bool) {
-        view?.controlHeld = held
+    func setShiftHeld(_ held: Bool) {
+        view?.shiftHeld = held
     }
 
     func showIntentPopover(

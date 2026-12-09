@@ -52,8 +52,8 @@ All paths are relative to `Sources/keymonster/`.
 | `Hints/HintOverlay.swift`               | Transparent click-through window that hosts the badges, scroll pane outlines, intent popover, and zoom panel, reusing the window when bounds match. |
 | `Hints/OverlayWindow.swift`             | Shared click-through `.screenSaver`-level `NSWindow` factory for `HintOverlay` and `GridOverlay`.                                                              |
 | `Hints/HintOverlayView.swift`           | The overlay's drawing: badges, caret pointers, cluster washes, banner, zoom panel.                                                                              |
-| `Hints/HintIntents.swift`               | Pure Control-held intent definitions for URL/file hint targets and anchored popover positioning (`HintIntentPopoverLayout`).                                    |
-| `Hints/HintIntentPopoverDrawing.swift`  | CoreGraphics drawing for the anchored Control-held intent popover card (`HintOverlayView` extension).                                                           |
+| `Hints/HintIntents.swift`               | Pure Shift-held intent definitions for URL/file hint targets and anchored popover positioning (`HintIntentPopoverLayout`).                                    |
+| `Hints/HintIntentPopoverDrawing.swift`  | CoreGraphics drawing for the anchored Shift-held intent popover card (`HintOverlayView` extension).                                                           |
 | `Hints/HintGrouping.swift`              | Merges targets whose labels would collide into green area groups.                                                                                               |
 | `Hints/HintZoom.swift`                  | Geometry of the zoomed view: panel placement, magnification, label spots.                                                                                       |
 | `Hints/WindowCapture.swift`             | Screenshots the region beneath the overlay for the zoomed view.                                                                                                 |

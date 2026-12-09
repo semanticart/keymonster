@@ -202,11 +202,11 @@ final class ScrollModeController {
             selection.backspace()
             phase = .selecting(session, selection)
             overlay.update(typed: selection.typed)
-        case .controlChanged:
+        case .shiftChanged:
             break
-        case .letter("!", _, _):
+        case .letter("!", _):
             rememberSite(session)
-        case .letter(let letter, _, _):
+        case .letter(let letter, _):
             switch selection.type(letter) {
             case .matched(let index):
                 startScrolling(session, index: index)
@@ -229,11 +229,11 @@ final class ScrollModeController {
             if session.panes.count > 1 {
                 startSelecting(session)
             }
-        case .controlChanged:
+        case .shiftChanged:
             break
-        case .letter("!", _, _):
+        case .letter("!", _):
             rememberSite(session)
-        case .letter(let letter, let shifted, _):
+        case .letter(let letter, let shifted):
             guard let pixels = deps.scrollPixels(letter, shifted) else {
                 deps.beep()
                 return

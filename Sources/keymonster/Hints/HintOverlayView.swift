@@ -153,7 +153,7 @@ final class HintOverlayView: NSView {
         didSet { needsDisplay = true }
     }
 
-    var controlHeld: Bool = false {
+    var shiftHeld: Bool = false {
         didSet { needsDisplay = true }
     }
 
@@ -170,7 +170,7 @@ final class HintOverlayView: NSView {
         banner = nil
         bannerEdge = .top
         zoom = nil
-        controlHeld = false
+        shiftHeld = false
         intentPopover = nil
     }
 
@@ -178,8 +178,8 @@ final class HintOverlayView: NSView {
 
     static let fill = NSColor(calibratedRed: 1.0, green: 0.87, blue: 0.4, alpha: 0.95)
     static let stroke = NSColor(calibratedRed: 0.5, green: 0.38, blue: 0.05, alpha: 0.9)
-    static let ctrlFill = NSColor(calibratedRed: 0.49, green: 0.83, blue: 0.99, alpha: 0.97)
-    static let ctrlStroke = NSColor(calibratedRed: 0.01, green: 0.41, blue: 0.63, alpha: 0.95)
+    static let intentFill = NSColor(calibratedRed: 0.49, green: 0.83, blue: 0.99, alpha: 0.97)
+    static let intentStroke = NSColor(calibratedRed: 0.01, green: 0.41, blue: 0.63, alpha: 0.95)
     private static let groupFill = NSColor(calibratedRed: 0.6, green: 0.9, blue: 0.5, alpha: 0.95)
     private static let groupStroke = NSColor(calibratedRed: 0.12, green: 0.42, blue: 0.1, alpha: 0.9)
     static let ink = NSColor.black
@@ -278,29 +278,33 @@ private extension HintOverlayView {
         path.stroke()
     }
 
-    func drawBadge(_ badge: Badge) {
-        let isCtrlActive = controlHeld && badge.hasIntents && badge.tint == nil
-        let isCtrlDimmed = controlHeld && !badge.hasIntents && badge.tint == nil
+    private var anyActiveBadgeHasIntents: Bool {
+        zoom?.badges.contains(where: \.hasIntents) ?? badges.contains(where: \.hasIntents)
+    }
 
-        if isCtrlDimmed {
+    func drawBadge(_ badge: Badge) {
+        let isIntentActive = shiftHeld && badge.hasIntents && badge.tint == nil
+        let isIntentDimmed = shiftHeld && anyActiveBadgeHasIntents && !badge.hasIntents && badge.tint == nil
+
+        if isIntentDimmed {
             NSGraphicsContext.current?.saveGraphicsState()
             NSGraphicsContext.current?.cgContext.setAlpha(0.25)
         }
         defer {
-            if isCtrlDimmed {
+            if isIntentDimmed {
                 NSGraphicsContext.current?.restoreGraphicsState()
             }
         }
 
-        let drawRect = isCtrlActive ? widenedCtrlRect(badge.rect) : badge.rect
-        let displayText = isCtrlActive ? "⌃" + badge.label.uppercased() : badge.label.uppercased()
+        let drawRect = isIntentActive ? widenedIntentRect(badge.rect) : badge.rect
+        let displayText = isIntentActive ? "⇧" + badge.label.uppercased() : badge.label.uppercased()
         let font = BadgeMetrics.font(forBadgeHeight: drawRect.height)
         let text = NSMutableAttributedString(
             string: displayText,
             attributes: [.font: font, .foregroundColor: Self.ink, .kern: BadgeMetrics.kern]
         )
         if !typed.isEmpty {
-            let offset = isCtrlActive ? 1 : 0
+            let offset = isIntentActive ? 1 : 0
             text.addAttribute(
                 .foregroundColor, value: Self.typedInk,
                 range: NSRange(location: offset, length: typed.count)
@@ -308,9 +312,9 @@ private extension HintOverlayView {
         }
 
         let fillColor = badge.tint?.fill
-            ?? (isCtrlActive ? Self.ctrlFill : (badge.isGroup ? Self.groupFill : Self.fill))
+            ?? (isIntentActive ? Self.intentFill : (badge.isGroup ? Self.groupFill : Self.fill))
         let strokeColor = badge.tint?.stroke
-            ?? (isCtrlActive ? Self.ctrlStroke : (badge.isGroup ? Self.groupStroke : Self.stroke))
+            ?? (isIntentActive ? Self.intentStroke : (badge.isGroup ? Self.groupStroke : Self.stroke))
         let radius = min(4, drawRect.height / 4)
         let path = NSBezierPath(roundedRect: drawRect, xRadius: radius, yRadius: radius)
         fillColor.setFill()
@@ -330,7 +334,7 @@ private extension HintOverlayView {
         ))
     }
 
-    func widenedCtrlRect(_ rect: CGRect) -> CGRect {
+    func widenedIntentRect(_ rect: CGRect) -> CGRect {
         let extra: CGFloat = 9
         let maxWidth = max(rect.width, bounds.maxX - rect.minX)
         let width = min(rect.width + extra, maxWidth)

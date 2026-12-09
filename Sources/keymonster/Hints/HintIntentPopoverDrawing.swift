@@ -240,7 +240,7 @@ extension HintOverlayView {
 
         let footFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
         let leftAttr = NSAttributedString(
-            string: "⌃\(targetLabel.uppercased())",
+            string: "⇧\(targetLabel.uppercased())",
             attributes: [.font: footFont, .foregroundColor: PopoverColors.faintText]
         )
         let rightAttr = NSAttributedString(

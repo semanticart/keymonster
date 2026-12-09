@@ -219,7 +219,7 @@ final class TerminalHintProviderControllerTests: XCTestCase {
         deps.scanTerminal = { _, _ in KittyLinkScanner.Outcome() }
         deps.screenBounds = { $0 }
         deps.centerSmallHints = { false }
-        deps.isControlHeld = { false }
+        deps.isShiftHeld = { false }
         deps.copyToClipboard = onCopy
         deps.openURL = { url, _ in onURL(url) }
         deps.runProviderScript = { script, match, key, label, _ in
@@ -256,13 +256,13 @@ final class TerminalHintProviderControllerTests: XCTestCase {
         await waitUntil { !harness.overlay.shownLabels.isEmpty }
         XCTAssertEqual(harness.overlay.shownHasIntents, [true])
 
-        harness.keyInput.send(.letter(Character(harness.overlay.shownLabels[0]), shifted: false, control: false))
+        harness.keyInput.send(.letter(Character(harness.overlay.shownLabels[0]), shifted: false))
         XCTAssertTrue(harness.controller.isActive)
         XCTAssertEqual(harness.overlay.shownPopovers.count, 1)
         XCTAssertEqual(harness.overlay.shownPopovers[0].kindLabel, "UUID")
         XCTAssertEqual(harness.overlay.shownPopovers[0].intents.map(\.key), ["o"])
 
-        harness.keyInput.send(.letter("o", shifted: false, control: false))
+        harness.keyInput.send(.letter("o", shifted: false))
         XCTAssertFalse(harness.controller.isActive)
         XCTAssertEqual(scriptCalls, [
             ProviderScriptCall(
@@ -297,15 +297,15 @@ final class TerminalHintProviderControllerTests: XCTestCase {
 
         harness.controller.toggle(button: .left)
         await waitUntil { !harness.overlay.shownLabels.isEmpty }
-        harness.keyInput.send(.letter(Character(harness.overlay.shownLabels[0]), shifted: false, control: false))
+        harness.keyInput.send(.letter(Character(harness.overlay.shownLabels[0]), shifted: false))
         XCTAssertFalse(harness.controller.isActive)
         XCTAssertEqual(copied, ["123e4567-e89b-12d3-a456-426614174000"])
 
         harness.controller.toggle(button: .left)
         await waitUntil { !harness.overlay.shownLabels.isEmpty }
-        harness.keyInput.send(.letter(Character(harness.overlay.shownLabels[0]), shifted: false, control: true))
+        harness.keyInput.send(.letter(Character(harness.overlay.shownLabels[0]), shifted: true))
         XCTAssertTrue(harness.controller.isActive)
-        harness.keyInput.send(.letter("o", shifted: false, control: false))
+        harness.keyInput.send(.letter("o", shifted: false))
         XCTAssertFalse(harness.controller.isActive)
         XCTAssertEqual(openedURLs, ["https://admin.example.com/123e4567-e89b-12d3-a456-426614174000"])
     }
@@ -347,7 +347,7 @@ private final class ProviderTestOverlay: HintOverlayPresenting {
     func update(typed: String) {}
     func apply(_ effect: LabelSession.Effect) {}
     func zoomIn(area: CGRect, memberFrames: [CGRect], labels: [String], hasIntents: [Bool]) {}
-    func setControlHeld(_ held: Bool) {}
+    func setShiftHeld(_ held: Bool) {}
 
     func showIntentPopover(
         target: CGRect,
