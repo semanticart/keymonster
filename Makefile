@@ -1,4 +1,4 @@
-.PHONY: build run test axtest tmuxtest paddingtest fixture clean lint app snapshot site site-shots site-cast site-cast-voiced icon emoji-names install dist notarize appcast release
+.PHONY: build run test axtest tmuxtest paddingtest fixture clean lint app snapshot site site-shots site-cast site-cast-voiced icon emoji-names install dist notarize appcast release release-local
 
 CONFIG ?= debug
 APP_NAME := Key Monster
@@ -206,7 +206,7 @@ endif
 
 # Submit the DMG to Apple's notary service and staple the ticket so Gatekeeper
 # accepts it offline, then verify the result. Locally this uses the
-# `keymonster-notary` keychain profile (see README); CI overrides NOTARY_ARGS
+# `keymonster-notary` keychain profile (see RELEASING.md); CI overrides NOTARY_ARGS
 # with --apple-id/--team-id/--password flags whose values come from repo
 # secrets. CI passes them as $$-escaped variable *references*, so the echoed
 # recipe shows names, never values — keep this recipe un-@-silenced.
@@ -265,6 +265,14 @@ release:
 	git tag "v$(VERSION)"
 	git push --atomic origin main "v$(VERSION)"
 	@echo "Tagged v$(VERSION) — the Release workflow builds and publishes it from here."
+
+# Build, notarize, generate the Sparkle appcast, tag, push, and publish a
+# GitHub Release directly from this machine (passwordless once `keymonster-notary`
+# is stored in the Keychain; see RELEASING.md). Run as:
+#   make release-local VERSION=x.y.z
+BUILD_NUMBER ?=
+release-local:
+	scripts/release-local.sh "$(VERSION)" "$(BUILD_NUMBER)"
 
 # Build a release app bundle and install it to /Applications, replacing any
 # existing copy. Override the destination with `make install INSTALL_DIR=~/Applications`.

@@ -20,15 +20,26 @@ equivalent by hand is: edit the plist, commit, `git tag vX.Y.Z`,
 the **Actions** tab, passing the tag to cut.
 
 Signing and notarization credentials come from repository secrets (documented at
-the top of the workflow file). To notarize locally, store an app-specific
-password once with:
+the top of the workflow file). To build, notarize, and publish locally without
+waiting on GitHub Actions, store an app-specific password once in your Keychain
+(it prompts interactively so the password stays out of shell history):
 
 ```sh
 xcrun notarytool store-credentials keymonster-notary \
-  --apple-id "you@example.com" --team-id TEAMID --password "app-specific-password"
+  --apple-id "you@example.com" --team-id TEAMID
 ```
 
-then run `make dist && make notarize`.
+Once `keymonster-notary` is stored, local releases are passwordless:
+
+```sh
+make release-local VERSION=0.2.1
+```
+
+That automatically picks a `CFBundleVersion` higher than the latest CI run and
+appcast build number (so Sparkle offers the update), runs `make dist`,
+`make notarize`, and `make appcast`, commits and pushes the version bump + tag,
+and publishes the DMG and `appcast.xml` to GitHub Releases. You can also run
+`make dist && make notarize` on their own when testing packaging.
 
 ## Sparkle signing key
 
