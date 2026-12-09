@@ -25,6 +25,7 @@ final class HintKeyPanel {
 
     private var panel: KeyCapturePanel?
     private var mouseMonitors: [Any] = []
+    private var controlHeld = false
 
     /// Puts up the capture panel and takes key focus. No permission to lack,
     /// so it only fails if AppKit refuses key status outright (system dialogs
@@ -33,6 +34,7 @@ final class HintKeyPanel {
         guard panel == nil else { return true }
         let panel = KeyCapturePanel()
         panel.onKey = { [weak self] event in self?.handleKey(event) }
+        panel.onFlagsChanged = { [weak self] event in self?.handleFlagsChanged(event) }
         panel.onResign = { [weak self] in
             // Focus went elsewhere (another app activated, a system overlay) —
             // the mode can no longer see keys, so treat it as a dismissal.
@@ -46,6 +48,7 @@ final class HintKeyPanel {
             return false
         }
         self.panel = panel
+        self.controlHeld = NSEvent.modifierFlags.contains(.control)
 
         // A real click anywhere dismisses the mode. Global for clicks landing
         // in other apps, local for clicks on our own windows. (Synthesized
@@ -74,13 +77,23 @@ final class HintKeyPanel {
     func stop() {
         mouseMonitors.forEach { NSEvent.removeMonitor($0) }
         mouseMonitors = []
+        controlHeld = false
         guard let panel else { return }
         // Detach callbacks before orderOut: tearing down makes the panel
         // resign key, which must not re-enter the mode's dismiss.
         panel.onKey = nil
+        panel.onFlagsChanged = nil
         panel.onResign = nil
         panel.orderOut(nil)
         self.panel = nil
+    }
+
+    private func handleFlagsChanged(_ event: NSEvent) {
+        guard classifier.acceptsControl else { return }
+        let held = event.modifierFlags.contains(.control)
+        guard held != controlHeld else { return }
+        controlHeld = held
+        handler?(.controlChanged(held))
     }
 
     private func handleKey(_ event: NSEvent) {
@@ -102,6 +115,7 @@ final class HintKeyPanel {
 /// orders out — the same trick the clipboard panel uses.
 private final class KeyCapturePanel: NSPanel {
     var onKey: ((NSEvent) -> Void)?
+    var onFlagsChanged: ((NSEvent) -> Void)?
     var onResign: (() -> Void)?
 
     init() {
@@ -129,6 +143,10 @@ private final class KeyCapturePanel: NSPanel {
     override func keyDown(with event: NSEvent) {
         // No super: the default implementation beeps for unhandled keys.
         onKey?(event)
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        onFlagsChanged?(event)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

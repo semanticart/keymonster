@@ -34,6 +34,14 @@ final class LabelSessionTests: XCTestCase {
         XCTAssertEqual(session.type("a", shifted: true), .commit(index: 0, shifted: true))
     }
 
+    func testControlOnTheFinalLetterRidesAlongWithTheCommit() {
+        var session = session(spreadAnchors(2))
+        XCTAssertEqual(
+            session.type("s", shifted: false, control: true),
+            .commit(index: 1, shifted: false, control: true)
+        )
+    }
+
     func testUnknownLetterIsRejectedAndChangesNothing() {
         var session = session(spreadAnchors(2))
         XCTAssertEqual(session.type("z", shifted: false), .reject)
@@ -80,8 +88,8 @@ final class LabelSessionTests: XCTestCase {
         // A member label commits the member's index into the original anchors,
         // not its position within the zoom.
         XCTAssertEqual(
-            session.type(Character(labels[1]), shifted: false),
-            .commit(index: cluster.members[1], shifted: false)
+            session.type(Character(labels[1]), shifted: false, control: true),
+            .commit(index: cluster.members[1], shifted: false, control: true)
         )
     }
 

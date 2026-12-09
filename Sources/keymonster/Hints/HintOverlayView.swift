@@ -25,20 +25,29 @@ final class HintOverlayView: NSView {
         /// Overrides the badge's yellow/green scheme — scroll mode gives each
         /// pane its own hue so a badge is matched to its wash at a glance.
         let tint: Tint?
+        /// True when holding Control offers alternate intents for this target.
+        let hasIntents: Bool
 
         init(rect: CGRect, label: String, target: CGRect, isGroup: Bool = false,
-             caret: CaretDirection, tint: Tint? = nil) {
+             caret: CaretDirection, tint: Tint? = nil, hasIntents: Bool = false) {
             self.rect = rect
             self.label = label
             self.target = target
             self.isGroup = isGroup
             self.caret = caret
             self.tint = tint
+            self.hasIntents = hasIntents
         }
     }
 
-    /// The caret aims from the badge's final spot at the labeled frame; both
-    /// rects just need to share a coordinate space.
+    struct IntentPopover {
+        let target: CGRect
+        let kindLabel: String
+        let targetSummary: String
+        let targetLabel: String
+        let items: [HintIntent]
+    }
+
     static func caretDirection(from badge: CGRect, toward area: CGRect) -> CaretDirection {
         if badge.maxY <= area.minY { return .downward }
         if badge.minY >= area.maxY { return .upward }
@@ -47,13 +56,6 @@ final class HintOverlayView: NSView {
         return .hidden
     }
 
-    /// Where along the badge's bottom (or top) edge the caret pointer sits.
-    /// A target wider than the badge — hint mode's buttons and links — gets the
-    /// pointer near the badge's leading edge, over the target's own corner. A
-    /// target narrower than the badge — text jump's single glyphs — gets it
-    /// aimed at the target's middle, since a fixed inset would have the pointer
-    /// miss the character by most of a character. Always kept far enough inside
-    /// the badge for the triangle's base to stay on the edge.
     static func caretAim(along badge: CGRect, at target: CGRect, halfBase: CGFloat) -> CGFloat {
         let aim = target.width < badge.width
             ? target.midX
@@ -61,8 +63,6 @@ final class HintOverlayView: NSView {
         return min(max(aim, badge.minX + halfBase + 1), badge.maxX - halfBase - 1)
     }
 
-    /// The sideways caret's counterpart: down the badge's leading (or trailing)
-    /// edge. Same rule, applied to height.
     static func caretAim(down badge: CGRect, at target: CGRect, halfBase: CGFloat) -> CGFloat {
         let aim = target.height < badge.height ? target.midY : badge.midY
         return min(max(aim, badge.minY + halfBase + 1), badge.maxY - halfBase - 1)
@@ -153,6 +153,15 @@ final class HintOverlayView: NSView {
         didSet { needsDisplay = true }
     }
 
+    var controlHeld: Bool = false {
+        didSet { needsDisplay = true }
+    }
+
+    /// When set, hides hint badges and draws Option 1's anchored intent card.
+    var intentPopover: IntentPopover? {
+        didSet { needsDisplay = true }
+    }
+
     func reset(windowRegion: CGRect) {
         self.windowRegion = windowRegion
         badges = []
@@ -161,19 +170,25 @@ final class HintOverlayView: NSView {
         banner = nil
         bannerEdge = .top
         zoom = nil
+        controlHeld = false
+        intentPopover = nil
     }
 
     override var isFlipped: Bool { true }
 
-    private static let fill = NSColor(calibratedRed: 1.0, green: 0.87, blue: 0.4, alpha: 0.95)
-    private static let stroke = NSColor(calibratedRed: 0.5, green: 0.38, blue: 0.05, alpha: 0.9)
+    static let fill = NSColor(calibratedRed: 1.0, green: 0.87, blue: 0.4, alpha: 0.95)
+    static let stroke = NSColor(calibratedRed: 0.5, green: 0.38, blue: 0.05, alpha: 0.9)
+    static let ctrlFill = NSColor(calibratedRed: 0.49, green: 0.83, blue: 0.99, alpha: 0.97)
+    static let ctrlStroke = NSColor(calibratedRed: 0.01, green: 0.41, blue: 0.63, alpha: 0.95)
     private static let groupFill = NSColor(calibratedRed: 0.6, green: 0.9, blue: 0.5, alpha: 0.95)
     private static let groupStroke = NSColor(calibratedRed: 0.12, green: 0.42, blue: 0.1, alpha: 0.9)
-    private static let ink = NSColor.black
+    static let ink = NSColor.black
     private static let typedInk = NSColor.black.withAlphaComponent(0.35)
 
     override func draw(_ dirtyRect: NSRect) {
-        if let zoom {
+        if let intentPopover {
+            drawIntentPopover(intentPopover)
+        } else if let zoom {
             drawZoom(zoom)
         } else {
             for (index, pane) in panes.enumerated() where pane.label?.hasPrefix(typed) ?? true {
@@ -192,8 +207,10 @@ final class HintOverlayView: NSView {
             drawBanner(banner)
         }
     }
+}
 
-    private func drawZoom(_ zoom: Zoom) {
+private extension HintOverlayView {
+    func drawZoom(_ zoom: Zoom) {
         // Dim the window so the panel is unmistakably the thing to read.
         NSColor.black.withAlphaComponent(0.25).setFill()
         windowRegion.intersection(bounds).fill(using: .sourceOver)
@@ -224,9 +241,7 @@ final class HintOverlayView: NSView {
         }
     }
 
-    /// The outline sits just inside the pane's edge so neighboring panes'
-    /// outlines never merge into one stroke.
-    private func drawPane(_ pane: Pane, tint: Tint) {
+    func drawPane(_ pane: Pane, tint: Tint) {
         let accent = NSColor.controlAccentColor
         let path = NSBezierPath(
             roundedRect: pane.rect.insetBy(dx: 2, dy: 2), xRadius: 6, yRadius: 6
@@ -252,7 +267,7 @@ final class HintOverlayView: NSView {
 
     /// A translucent green wash over a cluster's area, tying the group's one
     /// green badge to every target it stands for.
-    private func drawArea(_ area: CGRect) {
+    func drawArea(_ area: CGRect) {
         let path = NSBezierPath(
             roundedRect: area.insetBy(dx: -2, dy: -2), xRadius: 3, yRadius: 3
         )
@@ -263,41 +278,71 @@ final class HintOverlayView: NSView {
         path.stroke()
     }
 
-    private func drawBadge(_ badge: Badge) {
-        let font = BadgeMetrics.font(forBadgeHeight: badge.rect.height)
+    func drawBadge(_ badge: Badge) {
+        let isCtrlActive = controlHeld && badge.hasIntents && badge.tint == nil
+        let isCtrlDimmed = controlHeld && !badge.hasIntents && badge.tint == nil
+
+        if isCtrlDimmed {
+            NSGraphicsContext.current?.saveGraphicsState()
+            NSGraphicsContext.current?.cgContext.setAlpha(0.25)
+        }
+        defer {
+            if isCtrlDimmed {
+                NSGraphicsContext.current?.restoreGraphicsState()
+            }
+        }
+
+        let drawRect = isCtrlActive ? widenedCtrlRect(badge.rect) : badge.rect
+        let displayText = isCtrlActive ? "⌃" + badge.label.uppercased() : badge.label.uppercased()
+        let font = BadgeMetrics.font(forBadgeHeight: drawRect.height)
         let text = NSMutableAttributedString(
-            string: badge.label.uppercased(),
+            string: displayText,
             attributes: [.font: font, .foregroundColor: Self.ink, .kern: BadgeMetrics.kern]
         )
         if !typed.isEmpty {
+            let offset = isCtrlActive ? 1 : 0
             text.addAttribute(
                 .foregroundColor, value: Self.typedInk,
-                range: NSRange(location: 0, length: typed.count)
+                range: NSRange(location: offset, length: typed.count)
             )
         }
 
-        let fillColor = badge.tint?.fill ?? (badge.isGroup ? Self.groupFill : Self.fill)
-        let strokeColor = badge.tint?.stroke ?? (badge.isGroup ? Self.groupStroke : Self.stroke)
-        let radius = min(4, badge.rect.height / 4)
-        let path = NSBezierPath(roundedRect: badge.rect, xRadius: radius, yRadius: radius)
+        let fillColor = badge.tint?.fill
+            ?? (isCtrlActive ? Self.ctrlFill : (badge.isGroup ? Self.groupFill : Self.fill))
+        let strokeColor = badge.tint?.stroke
+            ?? (isCtrlActive ? Self.ctrlStroke : (badge.isGroup ? Self.groupStroke : Self.stroke))
+        let radius = min(4, drawRect.height / 4)
+        let path = NSBezierPath(roundedRect: drawRect, xRadius: radius, yRadius: radius)
         fillColor.setFill()
         path.fill()
         strokeColor.setStroke()
         path.lineWidth = 1
         path.stroke()
-        drawCaret(of: badge, fill: fillColor, stroke: strokeColor)
+        let drawnBadge = Badge(
+            rect: drawRect, label: badge.label, target: badge.target,
+            isGroup: badge.isGroup, caret: badge.caret, tint: badge.tint, hasIntents: badge.hasIntents
+        )
+        drawCaret(of: drawnBadge, fill: fillColor, stroke: strokeColor)
         let textSize = text.size()
         text.draw(at: CGPoint(
-            x: badge.rect.midX - textSize.width / 2,
-            y: badge.rect.midY - font.ascender + font.capHeight / 2
+            x: drawRect.midX - textSize.width / 2,
+            y: drawRect.midY - font.ascender + font.capHeight / 2
         ))
+    }
+
+    func widenedCtrlRect(_ rect: CGRect) -> CGRect {
+        let extra: CGFloat = 9
+        let maxWidth = max(rect.width, bounds.maxX - rect.minX)
+        let width = min(rect.width + extra, maxWidth)
+        let originX = min(rect.minX, max(bounds.minX, bounds.maxX - width))
+        return CGRect(x: originX, y: rect.minY, width: width, height: rect.height)
     }
 
     /// A little triangular tail on the badge pointing at what it labels. Drawn
     /// after the badge stroke so its base seamlessly covers the border segment
     /// where the two shapes join. The view is flipped: `.down` means toward
     /// larger y.
-    private func drawCaret(of badge: Badge, fill: NSColor, stroke: NSColor) {
+    func drawCaret(of badge: Badge, fill: NSColor, stroke: NSColor) {
         let rect = badge.rect
         let halfBase: CGFloat = (badge.caret == .leftward || badge.caret == .rightward)
             ? min(4, max(2.5, (rect.height - 6) / 2))
@@ -341,51 +386,5 @@ final class HintOverlayView: NSView {
         stroke.setStroke()
         edges.lineWidth = 1
         edges.stroke()
-    }
-}
-
-private extension HintOverlayView {
-    /// A centered pill message hugging `bannerEdge`. Wraps to multiple lines,
-    /// capping its width so a long prompt never runs past a narrow window.
-    func drawBanner(_ text: String) {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
-        paragraph.lineSpacing = 2
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: Self.ink,
-            .paragraphStyle: paragraph
-        ]
-        let string = NSAttributedString(string: text, attributes: attributes)
-        let padding = CGSize(width: 14, height: 8)
-        let region = windowRegion.isEmpty ? bounds : windowRegion
-        let maxTextWidth = min(max(region.width * 0.8, 240), 560)
-        let measured = string.boundingRect(
-            with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-        let textSize = CGSize(width: ceil(measured.width), height: ceil(measured.height))
-        let height = textSize.height + padding.height * 2
-        // Flipped view: minY is the window's top edge.
-        let inset = region.height * 0.12
-        let pill = CGRect(
-            x: region.midX - textSize.width / 2 - padding.width,
-            y: bannerEdge == .top ? region.minY + inset : region.maxY - inset - height,
-            width: textSize.width + padding.width * 2,
-            height: height
-        )
-        let path = NSBezierPath(roundedRect: pill, xRadius: 8, yRadius: 8)
-        Self.fill.setFill()
-        path.fill()
-        Self.stroke.setStroke()
-        path.lineWidth = 1
-        path.stroke()
-        string.draw(
-            with: CGRect(
-                x: pill.minX + padding.width, y: pill.minY + padding.height,
-                width: textSize.width, height: textSize.height
-            ),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
     }
 }

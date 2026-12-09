@@ -54,4 +54,12 @@ struct TerminalGrid: Equatable {
             return HintTarget(frame: rect(for: span), role: "AXLink", file: entry.file)
         }
     }
+
+    /// One target per custom Kitty hint provider match, labeled on its first row.
+    func targets(for providerMatches: [(provider: ProviderTarget, spans: [CellSpan])]) -> [HintTarget] {
+        providerMatches.compactMap { entry in
+            guard let span = entry.spans.first, span.row < lines else { return nil }
+            return HintTarget(frame: rect(for: span), role: "AXLink", provider: entry.provider)
+        }
+    }
 }

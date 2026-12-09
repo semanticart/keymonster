@@ -129,7 +129,9 @@ final class TextJumpController {
             dismiss()
         case .backspace:
             break // nothing typed yet; ignore
-        case .letter(let character, _):
+        case .controlChanged:
+            break
+        case .letter(let character, _, _):
             showLabels(for: character, field: field)
         }
     }
@@ -148,7 +150,9 @@ final class TextJumpController {
             return
         case .backspace:
             effect = labels.backspace()
-        case .letter(let character, _):
+        case .controlChanged:
+            return
+        case .letter(let character, _, _):
             // Labels are lowercase letters; the raw keystroke may be shifted or
             // otherwise, so fold it before matching.
             guard let letter = String(character).lowercased().first else {
@@ -161,7 +165,7 @@ final class TextJumpController {
         // dismisses, and dismissal must win over this write-back.
         phase = .labeling(field, hits: hits, labels: labels)
         switch effect {
-        case .commit(let index, _):
+        case .commit(let index, _, _):
             placeCursor(to: hits[index].caret, element: field.element)
         case .unwound:
             backToCharacterPick(field)

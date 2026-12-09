@@ -17,6 +17,31 @@ struct BangTarget: Equatable {
     let paneID: String?
 }
 
+/// An action offered by a Kitty hint provider on a matched terminal span.
+struct ProviderAction: Equatable {
+    enum Target: Equatable {
+        case script(String)
+        case url(String)
+        case copy(String)
+    }
+
+    let actionKey: Character
+    let actionLabel: String
+    let subtitle: String?
+    let target: Target
+}
+
+/// A custom match emitted by a Kitty hint provider script (e.g. a UUID or
+/// ticket ID) on the terminal screen.
+struct ProviderTarget: Equatable {
+    let kind: String
+    let value: String
+    let summary: String
+    let cwd: String?
+    let defaultAction: ProviderAction.Target?
+    let actions: [ProviderAction]
+}
+
 /// A clickable element found in the frontmost window.
 struct HintTarget: Equatable {
     /// The element's visible frame in AX coordinates (global, top-left origin),
@@ -39,15 +64,19 @@ struct HintTarget: Equatable {
     /// hint types it into the input box, unsubmitted.
     let bang: BangTarget?
 
+    /// Set for a custom match emitted by a Kitty hint provider script.
+    let provider: ProviderTarget?
+
     init(
         frame: CGRect, role: String? = nil, linkURL: String? = nil, file: FileTarget? = nil,
-        bang: BangTarget? = nil
+        bang: BangTarget? = nil, provider: ProviderTarget? = nil
     ) {
         self.frame = frame
         self.role = role
         self.linkURL = linkURL
         self.file = file
         self.bang = bang
+        self.provider = provider
     }
 
     /// Where a synthesized click should land. CGEvent uses the same top-left

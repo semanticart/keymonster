@@ -21,19 +21,26 @@ final class HintOverlay {
     /// translucent green wash over the area itself, so it's clear which
     /// targets the one label stands for.
     func show(
-        groups: [HintGrouping.Group], labels: [String], windowFrame: CGRect, banner: String? = nil
+        groups: [HintGrouping.Group],
+        labels: [String],
+        hasIntents: [Bool],
+        windowFrame: CGRect,
+        banner: String? = nil
     ) {
         guard let view = install(around: windowFrame) else { return }
         view.banner = banner
         // Badge rects become view-local (the view is flipped, so it shares the
         // AX tree's top-left origin — only the overlay's origin needs removing).
-        view.badges = zip(groups, labels).map { group, label in
-            HintOverlayView.Badge(
+        view.badges = groups.indices.map { index in
+            let group = groups[index]
+            let supportsIntents = index < hasIntents.count ? hasIntents[index] : false
+            return HintOverlayView.Badge(
                 rect: group.badge.offsetBy(dx: -origin.x, dy: -origin.y),
-                label: label,
+                label: labels[index],
                 target: group.area.offsetBy(dx: -origin.x, dy: -origin.y),
                 isGroup: group.isCluster,
-                caret: HintOverlayView.caretDirection(from: group.badge, toward: group.area)
+                caret: HintOverlayView.caretDirection(from: group.badge, toward: group.area),
+                hasIntents: supportsIntents
             )
         }
     }
@@ -65,7 +72,12 @@ final class HintOverlay {
     /// overlay itself; callers gate on `WindowCapture.ensureAccess()`, so a
     /// nil image only means the capture itself failed. Call while the overlay
     /// is already showing; `clearZoom` restores the group badges untouched.
-    func zoomIn(area: CGRect, memberFrames: [CGRect], labels: [String]) {
+    func zoomIn(
+        area: CGRect,
+        memberFrames: [CGRect],
+        labels: [String],
+        hasIntents: [Bool] = []
+    ) {
         guard let view else { return }
         captureTask?.cancel()
         func local(_ rect: CGRect) -> CGRect {
@@ -91,7 +103,8 @@ final class HintOverlay {
                     target: layout.content[index],
                     caret: HintOverlayView.caretDirection(
                         from: layout.badges[index], toward: layout.content[index]
-                    )
+                    ),
+                    hasIntents: index < hasIntents.count ? hasIntents[index] : false
                 )
             }
         )
@@ -146,6 +159,30 @@ final class HintOverlay {
 
     func update(typed: String) {
         view?.typed = typed
+    }
+
+    func setControlHeld(_ held: Bool) {
+        view?.controlHeld = held
+    }
+
+    func showIntentPopover(
+        target: CGRect,
+        kindLabel: String,
+        targetSummary: String,
+        targetLabel: String,
+        intents: [HintIntent]
+    ) {
+        view?.intentPopover = HintOverlayView.IntentPopover(
+            target: target.offsetBy(dx: -origin.x, dy: -origin.y),
+            kindLabel: kindLabel,
+            targetSummary: targetSummary,
+            targetLabel: targetLabel,
+            items: intents
+        )
+    }
+
+    func hideIntentPopover() {
+        view?.intentPopover = nil
     }
 
     func hide() {

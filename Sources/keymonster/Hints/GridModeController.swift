@@ -83,7 +83,9 @@ final class GridModeController {
             backspace()
         case .enter(let shifted):
             click(at: CGPoint(x: current.midX, y: current.midY), shifted: shifted)
-        case .letter(let letter, let shifted):
+        case .controlChanged:
+            break
+        case .letter(let letter, let shifted, _):
             if hintSelection != nil {
                 pickHint(letter)
             } else {

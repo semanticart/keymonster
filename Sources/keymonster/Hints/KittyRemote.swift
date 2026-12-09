@@ -240,6 +240,9 @@ enum KittyLinkScanner {
         var targets = grid.targets(for: links)
         if findFiles { targets += grid.targets(for: files(in: screen, layout: layout)) }
         targets += grid.targets(for: bangs(in: screen, layout: layout))
+        targets += grid.targets(
+            for: TerminalHintProviderStore.shared.matches(in: layout, cwd: screen.cwd)
+        )
         log.debug("kitty: \(targets.count) targets on a \(screen.columns)x\(screen.lines) grid")
         return Outcome(targets: targets)
     }
@@ -303,11 +306,45 @@ enum KittyLinkScanner {
 
     /// Hands a picked file to the user's script: path as `$1`, and the line and
     /// column, when the output gave them, in `KEYMONSTER_LINE`/`KEYMONSTER_COLUMN`.
-    static func open(_ file: FileTarget, script: String) {
+    /// When triggered via a Control-held intent, `KEYMONSTER_INTENT` names the
+    /// chosen intent and `KEYMONSTER_KITTY_SOCKET` carries the focused kitty's
+    /// remote-control socket when available.
+    static func open(
+        _ file: FileTarget,
+        script: String,
+        intent: String? = nil,
+        in app: NSRunningApplication? = nil
+    ) {
         var environment: [String: String] = [:]
         if let line = file.line { environment["KEYMONSTER_LINE"] = String(line) }
         if let column = file.column { environment["KEYMONSTER_COLUMN"] = String(column) }
+        if let intent { environment["KEYMONSTER_INTENT"] = intent }
+        if let app, let socket = KittySocket.discover(pid: app.processIdentifier) {
+            environment["KEYMONSTER_KITTY_SOCKET"] = socket
+        }
         ScriptRunner().run(ScriptShortcut(path: script), arguments: [file.path], environment: environment)
+    }
+
+    /// Runs a Kitty hint provider's actor script on `match.value`, passing match
+    /// and action metadata in `KEYMONSTER_*` environment variables.
+    static func runProviderScript(
+        _ script: String,
+        match: ProviderTarget,
+        actionKey: Character? = nil,
+        actionLabel: String? = nil,
+        in app: NSRunningApplication? = nil
+    ) {
+        var environment: [String: String] = [
+            "KEYMONSTER_MATCH": match.value,
+            "KEYMONSTER_PROVIDER_KIND": match.kind
+        ]
+        if let cwd = match.cwd { environment["KEYMONSTER_CWD"] = cwd }
+        if let actionKey { environment["KEYMONSTER_ACTION_KEY"] = String(actionKey) }
+        if let actionLabel { environment["KEYMONSTER_ACTION_LABEL"] = actionLabel }
+        if let app, let socket = KittySocket.discover(pid: app.processIdentifier) {
+            environment["KEYMONSTER_KITTY_SOCKET"] = socket
+        }
+        ScriptRunner().run(ScriptShortcut(path: script), arguments: [match.value], environment: environment)
     }
 
     /// Opens `url` through kitty, falling back to the system's default handler

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The Mouse tab's status for kitty link hints: runs `KittyHealth` and lists
@@ -5,11 +6,24 @@ import SwiftUI
 /// and from the outside "nothing happens" is indistinguishable from "no links
 /// on screen" — this is where the difference is spelled out.
 struct KittySettingsSection: View {
-    @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject var settings = AppSettings.shared
     @State private var report: KittyHealth?
     @State private var refreshTask: Task<Void, Never>?
+    @State private var copiedInstructions = false
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            healthSection
+            providersSection
+        }
+        .onAppear { refresh() }
+        .onDisappear {
+            refreshTask?.cancel()
+            refreshTask = nil
+        }
+    }
+
+    private var healthSection: some View {
         SettingsSection(
             header: "Kitty Link Hints",
             footer: "Click hints also label URLs and hyperlinks in kitty (including inside tmux), "
@@ -20,7 +34,10 @@ struct KittySettingsSection: View {
                 + "With a script set, file paths on screen (that exist; relative ones are "
                 + "resolved against the window's directory) are hinted too, and picking one "
                 + "runs the script with the absolute path as its argument. A `:line:column` "
-                + "suffix arrives in $KEYMONSTER_LINE and $KEYMONSTER_COLUMN."
+                + "suffix arrives in $KEYMONSTER_LINE and $KEYMONSTER_COLUMN. "
+                + "Hold Control while typing a label to open target intents: `y` copies a URL "
+                + "to the clipboard, and for file paths `w` (`kitty-window`) or `s` (`tmux-session`) "
+                + "arrives in $KEYMONSTER_INTENT alongside $KEYMONSTER_KITTY_SOCKET."
         ) {
             if let report {
                 ForEach(Array(report.items.enumerated()), id: \.offset) { _, item in
@@ -53,10 +70,46 @@ struct KittySettingsSection: View {
                 Spacer()
             }
         }
-        .onAppear { refresh() }
-        .onDisappear {
-            refreshTask?.cancel()
-            refreshTask = nil
+    }
+
+    private var providersSection: some View {
+        SettingsSection(
+            header: "Kitty Hint Providers",
+            footer: "A provider is a JavaScript file whose matcher(screen) emits custom terminal "
+                + "targets (such as UUIDs or ticket IDs) with actionKey, actionLabel, and actor. "
+                + "Copy the instructions and paste them into an LLM agent to have it write one."
+        ) {
+            Text(TerminalHintProviderStore.defaultDirectory().path)
+                .font(.body.monospaced())
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .foregroundStyle(.secondary)
+
+            HStack {
+                Button("Open Providers Folder") {
+                    openProvidersFolder()
+                }
+                Button(copiedInstructions ? "Copied" : "Copy Instructions for an LLM") {
+                    copyInstructions()
+                }
+                Spacer()
+            }
+        }
+    }
+
+    private func openProvidersFolder() {
+        let directory = TerminalHintProviderStore.defaultDirectory()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(directory)
+    }
+
+    private func copyInstructions() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(TerminalHintProviderInstructions.text(), forType: .string)
+        copiedInstructions = true
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            copiedInstructions = false
         }
     }
 

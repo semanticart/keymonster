@@ -20,14 +20,21 @@ private let log = Logger(subsystem: "keymonster", category: "hints")
 /// updates and clicks.
 @MainActor
 final class HintModeController {
+    fileprivate struct PendingIntent {
+        let target: HintTarget
+        let label: String
+        let intents: [HintIntent]
+    }
+
     /// Everything one activation owns; nil while the mode is inactive, so
     /// dismissal is a single assignment.
-    private struct Session {
+    fileprivate struct Session {
         let button: MouseClicker.Button
         let targets: [HintTarget]
         /// The app that was frontmost, for terminal links it must open.
         let app: NSRunningApplication?
         var labels: LabelSession
+        var pendingIntent: PendingIntent?
     }
 
     private let deps: Dependencies
@@ -45,6 +52,7 @@ final class HintModeController {
 
     init(dependencies: Dependencies = Dependencies()) {
         self.deps = dependencies
+        keyInput.classifier.acceptsControl = true
         keyInput.handler = { [weak self] key in self?.handle(key) }
     }
 
@@ -131,12 +139,17 @@ final class HintModeController {
             alignment: deps.centerSmallHints() ? .adaptive : .leading
         )
         session = Session(button: button, targets: targets, app: frontmost, labels: labels)
+        let groupHasIntents = labels.groups.map { group in
+            group.members.contains { !HintIntents.forTarget(targets[$0]).isEmpty }
+        }
         // Hints may still exist (a titlebar's buttons) when kitty's links
         // couldn't be read; say so rather than letting them look like all there is.
         overlay.show(
-            groups: labels.groups, labels: labels.groupLabels, windowFrame: windowFrame,
+            groups: labels.groups, labels: labels.groupLabels, hasIntents: groupHasIntents,
+            windowFrame: windowFrame,
             banner: terminal.issue.map { "Kitty link hints: \($0.detail)" }
         )
+        overlay.setControlHeld(deps.isControlHeld())
         log.debug(
             "hint mode active with \(targets.count) targets in \(labels.groups.count) groups"
         )
@@ -147,19 +160,20 @@ final class HintModeController {
     /// surprises like a wash far wider than the targets it stands for.
     private func logClusters() {
         guard let session else { return }
-        func describe(_ rect: CGRect) -> String {
-            "(\(Int(rect.minX)),\(Int(rect.minY)) \(Int(rect.width))x\(Int(rect.height)))"
-        }
         for (group, label) in zip(session.labels.groups, session.labels.groupLabels)
         where group.isCluster {
-            let members = group.members
-                .map { "\(session.targets[$0].role ?? "?") \(describe(session.targets[$0].frame))" }
-                .joined(separator: ", ")
+            let members: String = group.members.map { (memberIndex: Int) -> String in
+                let target = session.targets[memberIndex]
+                let frame = target.frame
+                let desc = "(\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)))"
+                return "\(target.role ?? "?") \(desc)"
+            }.joined(separator: ", ")
+            let area = group.area
+            let areaDesc = "(\(Int(area.minX)),\(Int(area.minY)) \(Int(area.width))x\(Int(area.height)))"
             log.debug(
                 """
                 cluster \(label.uppercased(), privacy: .public): \
-                area \(describe(group.area), privacy: .public) \
-                members [\(members, privacy: .public)]
+                area \(areaDesc, privacy: .public) members [\(members, privacy: .public)]
                 """
             )
         }
@@ -174,37 +188,46 @@ final class HintModeController {
             // Hint mode leaves the tap's `acceptsEnter` off, so Return never
             // arrives here; dismissing is the sane fallback if it somehow does.
             dismiss()
+        case .controlChanged(let held):
+            if session?.pendingIntent == nil {
+                overlay.setControlHeld(held)
+            }
         case .backspace:
-            apply(session?.labels.backspace())
-        case .letter(let letter, let shifted):
-            apply(session?.labels.type(letter, shifted: shifted))
+            if session?.pendingIntent != nil {
+                session?.pendingIntent = nil
+                overlay.hideIntentPopover()
+                overlay.setControlHeld(deps.isControlHeld())
+            } else {
+                apply(session?.labels.backspace())
+            }
+        case .letter(let letter, let shifted, let control):
+            if let pending = session?.pendingIntent {
+                guard let intent = pending.intents.first(where: { $0.key == letter }),
+                      let session else {
+                    deps.beep()
+                    return
+                }
+                execute(intent, in: session)
+            } else {
+                apply(session?.labels.type(letter, shifted: shifted, control: control))
+            }
         }
     }
 
     private func apply(_ effect: LabelSession.Effect?) {
         guard let effect else { return }
         switch effect {
-        case .commit(let index, let shifted):
+        case .commit(let index, let shifted, let control):
             guard let session else { return }
             let target = session.targets[index]
-            let button = shifted ? session.button.opposite : session.button
-            dismiss()
-            if let bang = target.bang, let app = session.app {
-                deps.typeBang(bang, app)
+            if control {
+                openIntentPopover(for: target, targetIndex: index, in: session)
                 return
             }
-            if let file = target.file {
-                deps.openFile(file, filePathScript)
-                return
-            }
-            if let url = target.linkURL, let app = session.app {
-                deps.openURL(url, app)
-                return
-            }
-            deps.click(target.clickPoint, button)
+            commitDefault(target: target, targetIndex: index, shifted: shifted, in: session)
         case .unwound:
             break // nothing typed and no zoom: backspace has nothing to undo
-        case .zoomIn:
+        case .zoomIn(let area, let memberFrames, let labels):
             // Zoom magnifies a screenshot; without Screen Recording there is
             // nothing meaningful to show, so drop the mode and let the prompt
             // (or Settings alert) take over.
@@ -212,7 +235,13 @@ final class HintModeController {
                 dismiss()
                 return
             }
-            overlay.apply(effect)
+            let memberHasIntents: [Bool] = session?.labels.zoomed?.members.map { (memberIndex: Int) -> Bool in
+                guard let session else { return false }
+                return !HintIntents.forTarget(session.targets[memberIndex]).isEmpty
+            } ?? []
+            overlay.zoomIn(
+                area: area, memberFrames: memberFrames, labels: labels, hasIntents: memberHasIntents
+            )
         default:
             overlay.apply(effect)
         }
@@ -244,42 +273,102 @@ final class HintModeController {
     }
 }
 
-extension HintModeController {
-    @MainActor
-    struct Dependencies {
-        var overlay: any HintOverlayPresenting = HintOverlay()
-        var keyInput: any HintKeyCapturing = HintKeyPanel()
-        var isTrusted: @MainActor () -> Bool = { Paster.isTrusted }
-        var requestAccess: @MainActor () -> Void = { Paster.requestAccess() }
-        var ensureScreenAccess: @MainActor () -> Bool = { WindowCapture.ensureAccess() }
-        var beep: @MainActor () -> Void = { NSSound.beep() }
-        var frontmostApp: @MainActor () -> NSRunningApplication? = {
-            NSWorkspace.shared.frontmostApplication
+private extension HintModeController {
+    func commitDefault(
+        target: HintTarget,
+        targetIndex: Int,
+        shifted: Bool,
+        in session: Session
+    ) {
+        if let provider = target.provider {
+            if let defaultAction = provider.defaultAction {
+                dismiss()
+                runProviderAction(
+                    defaultAction, match: provider, actionKey: nil, actionLabel: nil, in: session
+                )
+            } else {
+                openIntentPopover(for: target, targetIndex: targetIndex, in: session)
+            }
+            return
         }
-        var scanAX: @MainActor () async -> AXHintTargetFinder.Scan? = {
-            await AXHintTargetFinder.scanAsync()
+        let button = shifted ? session.button.opposite : session.button
+        dismiss()
+        if let bang = target.bang, let app = session.app {
+            deps.typeBang(bang, app)
+        } else if let file = target.file {
+            deps.openFile(file, filePathScript, nil, session.app)
+        } else if let url = target.linkURL, let app = session.app {
+            deps.openURL(url, app)
+        } else {
+            deps.click(target.clickPoint, button)
         }
-        var scanTerminal: @MainActor (NSRunningApplication?, Bool) async -> KittyLinkScanner.Outcome = {
-            guard let app = $0 else { return KittyLinkScanner.Outcome() }
-            return await KittyLinkScanner.scanAsync(app, findFiles: $1)
+    }
+
+    func openIntentPopover(for target: HintTarget, targetIndex: Int, in session: Session) {
+        let intents = HintIntents.forTarget(target)
+        guard !intents.isEmpty else {
+            deps.beep()
+            return
         }
-        var click: @MainActor (CGPoint, MouseClicker.Button) -> Void = {
-            MouseClicker.clickOnceOverlaySettles(at: $0, button: $1)
+        let displayLabel = label(forTargetIndex: targetIndex, in: session.labels)
+        self.session?.pendingIntent = PendingIntent(
+            target: target, label: displayLabel, intents: intents
+        )
+        let header = HintIntents.header(for: target)
+        overlay.setControlHeld(false)
+        overlay.showIntentPopover(
+            target: target.frame,
+            kindLabel: header.kindLabel,
+            targetSummary: header.summary,
+            targetLabel: displayLabel,
+            intents: intents
+        )
+    }
+
+    func label(forTargetIndex targetIndex: Int, in labels: LabelSession) -> String {
+        if let zoomed = labels.zoomed, let pos = zoomed.members.firstIndex(of: targetIndex) {
+            let zoomLabels = HintLabels.labels(count: zoomed.members.count)
+            if pos < zoomLabels.count { return zoomLabels[pos] }
         }
-        var typeBang: @MainActor (BangTarget, NSRunningApplication) -> Void = {
-            KittyLinkScanner.type($0, in: $1)
+        if let groupIndex = labels.groups.firstIndex(where: { $0.members.contains(targetIndex) }),
+           groupIndex < labels.groupLabels.count {
+            return labels.groupLabels[groupIndex]
         }
-        var openFile: @MainActor (FileTarget, String) -> Void = {
-            KittyLinkScanner.open($0, script: $1)
+        return ""
+    }
+
+    func execute(_ intent: HintIntent, in session: Session) {
+        dismiss()
+        switch intent.action {
+        case .copyURL(let url):
+            deps.copyToClipboard(url)
+        case .openFile(let file, let intentName):
+            deps.openFile(file, filePathScript, intentName, session.app)
+        case .runProviderAction(let target, let match):
+            runProviderAction(
+                target, match: match, actionKey: intent.key, actionLabel: intent.title, in: session
+            )
         }
-        var openURL: @MainActor (String, NSRunningApplication) -> Void = {
-            KittyLinkScanner.open($0, in: $1)
+    }
+
+    func runProviderAction(
+        _ target: ProviderAction.Target,
+        match: ProviderTarget,
+        actionKey: Character?,
+        actionLabel: String?,
+        in session: Session
+    ) {
+        switch target {
+        case .copy(let text):
+            deps.copyToClipboard(text)
+        case .url(let url):
+            if let app = session.app {
+                deps.openURL(url, app)
+            } else {
+                deps.openExternalURL(url)
+            }
+        case .script(let script):
+            deps.runProviderScript(script, match, actionKey, actionLabel, session.app)
         }
-        var filePathScript: @MainActor () -> String = {
-            AppSettings.shared.filePathScript.trimmingCharacters(in: .whitespaces)
-        }
-        var centerSmallHints: @MainActor () -> Bool = { AppSettings.shared.centerSmallHints }
-        var screenBounds: @MainActor (CGRect) -> CGRect = { HintScreens.bounds(around: $0) }
-        var noticeDuration: Duration = .seconds(6)
     }
 }

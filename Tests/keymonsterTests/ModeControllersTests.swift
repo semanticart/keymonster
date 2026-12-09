@@ -27,15 +27,34 @@ private final class FakeKeyCapture: HintKeyCapturing {
 
 @MainActor
 private final class FakeHintOverlay: HintOverlayPresenting {
+    struct ShownPopover: Equatable {
+        let target: CGRect
+        let kindLabel: String
+        let targetSummary: String
+        let targetLabel: String
+        let intents: [HintIntent]
+    }
+
     private(set) var shownLabels: [String] = []
+    private(set) var shownHasIntents: [Bool] = []
     private(set) var shownPanes: [[(rect: CGRect, label: String?)]] = []
     private(set) var banners: [String] = []
     private(set) var typedUpdates: [String] = []
     private(set) var effects: [LabelSession.Effect] = []
+    private(set) var controlHeldUpdates: [Bool] = []
+    private(set) var shownPopovers: [ShownPopover] = []
+    private(set) var hidePopoverCount = 0
     private(set) var hideCount = 0
 
-    func show(groups: [HintGrouping.Group], labels: [String], windowFrame: CGRect, banner: String?) {
+    func show(
+        groups: [HintGrouping.Group],
+        labels: [String],
+        hasIntents: [Bool],
+        windowFrame: CGRect,
+        banner: String?
+    ) {
         shownLabels = labels
+        shownHasIntents = hasIntents
         if let banner { banners.append(banner) }
     }
 
@@ -54,6 +73,34 @@ private final class FakeHintOverlay: HintOverlayPresenting {
 
     func apply(_ effect: LabelSession.Effect) {
         effects.append(effect)
+    }
+
+    func zoomIn(area: CGRect, memberFrames: [CGRect], labels: [String], hasIntents: [Bool]) {
+        effects.append(.zoomIn(area: area, memberFrames: memberFrames, labels: labels))
+    }
+
+    func setControlHeld(_ held: Bool) {
+        controlHeldUpdates.append(held)
+    }
+
+    func showIntentPopover(
+        target: CGRect,
+        kindLabel: String,
+        targetSummary: String,
+        targetLabel: String,
+        intents: [HintIntent]
+    ) {
+        shownPopovers.append(ShownPopover(
+            target: target,
+            kindLabel: kindLabel,
+            targetSummary: targetSummary,
+            targetLabel: targetLabel,
+            intents: intents
+        ))
+    }
+
+    func hideIntentPopover() {
+        hidePopoverCount += 1
     }
 
     func hide() {
