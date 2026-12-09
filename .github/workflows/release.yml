@@ -134,6 +134,15 @@ jobs:
         run: |
           echo "$SPARKLE_PRIVATE_KEY" | make appcast VERSION="$VERSION" ED_KEY_ARGS='--ed-key-file -'
 
+      - name: Verify appcast
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          APPCAST=".build/dist/appcast/appcast.xml"
+          grep -Fq "<sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>" "$APPCAST"
+          grep -Fq "KeyMonster-${VERSION}.dmg" "$APPCAST"
+          grep -Fq 'sparkle:edSignature="' "$APPCAST"
+
       # The DMG is attached twice: once versioned, once as a stable "KeyMonster.dmg"
       # so https://github.com/semanticart/keymonster/releases/latest/download/KeyMonster.dmg
       # always resolves to the newest release (the website links to that URL).
@@ -148,9 +157,17 @@ jobs:
         run: |
           cp ".build/dist/KeyMonster-$VERSION.dmg" \
             ".build/dist/KeyMonster.dmg"
-          gh release create "$TAG" \
-            ".build/dist/KeyMonster-$VERSION.dmg" \
-            ".build/dist/KeyMonster.dmg" \
-            ".build/dist/appcast/appcast.xml" \
-            --title "Key Monster $TAG" \
-            --generate-notes
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              ".build/dist/KeyMonster-$VERSION.dmg" \
+              ".build/dist/KeyMonster.dmg" \
+              ".build/dist/appcast/appcast.xml" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              ".build/dist/KeyMonster-$VERSION.dmg" \
+              ".build/dist/KeyMonster.dmg" \
+              ".build/dist/appcast/appcast.xml" \
+              --title "Key Monster $TAG" \
+              --generate-notes
+          fi
