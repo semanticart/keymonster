@@ -127,7 +127,6 @@ extension HintModeController {
         var filePathScript: @MainActor () -> String = {
             AppSettings.shared.filePathScript.trimmingCharacters(in: .whitespaces)
         }
-        var centerSmallHints: @MainActor () -> Bool = { AppSettings.shared.centerSmallHints }
         var screenBounds: @MainActor (CGRect) -> CGRect = { HintScreens.bounds(around: $0) }
         var noticeDuration: Duration = .seconds(6)
     }

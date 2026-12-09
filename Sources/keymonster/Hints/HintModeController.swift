@@ -135,8 +135,7 @@ final class HintModeController {
             anchors: targets.map(\.frame),
             windowFrame: windowFrame,
             screenBounds: deps.screenBounds(windowFrame),
-            badgeSize: BadgeMetrics.size(forLabelLength:),
-            alignment: deps.centerSmallHints() ? .adaptive : .leading
+            badgeSize: BadgeMetrics.size(forLabelLength:)
         )
         session = Session(button: button, targets: targets, app: frontmost, labels: labels)
         let groupHasIntents = labels.groups.map { group in

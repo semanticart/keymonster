@@ -176,9 +176,6 @@ struct SettingsView: View {
                 }
                 ScrollDomainsEditor(settings: settings)
             }
-
-            ExperimentalHintsSection()
-
         }
     }
 

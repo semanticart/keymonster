@@ -176,7 +176,6 @@ final class ModeControllersTests: XCTestCase {
         }
         deps.scanTerminal = { _, _ in KittyLinkScanner.Outcome() }
         deps.screenBounds = { $0 }
-        deps.centerSmallHints = { false }
         deps.click = { clicks.append(($0, $1)) }
 
         let controller = HintModeController(dependencies: deps)

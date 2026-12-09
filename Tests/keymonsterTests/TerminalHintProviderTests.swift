@@ -218,7 +218,6 @@ final class TerminalHintProviderControllerTests: XCTestCase {
         }
         deps.scanTerminal = { _, _ in KittyLinkScanner.Outcome() }
         deps.screenBounds = { $0 }
-        deps.centerSmallHints = { false }
         deps.isShiftHeld = { false }
         deps.copyToClipboard = onCopy
         deps.openURL = { url, _ in onURL(url) }

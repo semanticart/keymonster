@@ -1,5 +1,4 @@
 import Combine
-import SwiftUI
 import AppKit
 import os.log
 
@@ -36,25 +35,23 @@ enum Entry {
         } else if CommandLine.arguments.dropFirst().contains("hintscan") {
             MainActor.assumeIsolated { HintScanRunner.main() }
         } else {
-            KeyMonsterApp.main()
+            MainActor.assumeIsolated { KeyMonsterApp.run() }
         }
         #else
-        KeyMonsterApp.main()
+        MainActor.assumeIsolated { KeyMonsterApp.run() }
         #endif
     }
 }
 
-struct KeyMonsterApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-
-    var body: some Scene {
-        Settings { EmptyView() }
-            .commands {
-                CommandGroup(replacing: .appSettings) {
-                    Button("Settings…") { delegate.showSettings() }
-                        .keyboardShortcut(",", modifiers: .command)
-                }
-            }
+enum KeyMonsterApp {
+    @MainActor
+    static func run() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) {
+            app.run()
+        }
     }
 }
 
@@ -77,15 +74,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let scriptRunner = ScriptRunner()
     private let updater = Updater()
     private var cancellables: Set<AnyCancellable> = []
-    private var settingsWindow: NSWindow?
-    private var settingsSizeObservation: NSKeyValueObservation?
-    private var settingsFitObserver: NSObjectProtocol?
-    private var settingsCloseObserver: NSObjectProtocol?
+    private let settingsWindowController = SettingsWindowController()
     private let axPrewarmer = AXPrewarmer()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         log.info("applicationDidFinishLaunching")
         NSApp.setActivationPolicy(.accessory)
+        let menus = AppMainMenu.build(settingsTarget: self, settingsAction: #selector(showSettings))
+        NSApp.mainMenu = menus.main
+        NSApp.windowsMenu = menus.window
         axPrewarmer.start()
         DispatchQueue.global(qos: .utility).async { _ = LoginShellEnvironment.cached() }
         #if DEBUG
@@ -197,29 +194,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func showSettings() {
         log.info("showSettings")
-        // As an accessory app we're not activated by the status-item click, so
-        // an already-open window that another app covers won't come forward
-        // from makeKeyAndOrderFront alone — activate first.
-        if let win = settingsWindow, win.isVisible {
-            NSApp.activate(ignoringOtherApps: true)
-            win.makeKeyAndOrderFront(nil)
-            return
-        }
-        let hosting = NSHostingController(rootView: SettingsView())
-        // Track the SwiftUI content's ideal size in preferredContentSize so the
-        // window can auto-size to whichever tab is selected (tabs have no
-        // scrolling, so each one's ideal height is its full content).
-        hosting.sizingOptions = .preferredContentSize
-        hosting.view.layoutSubtreeIfNeeded()
-        let win = NSWindow(contentViewController: hosting)
-        win.title = "Key Monster Settings"
-        win.styleMask = [.titled, .closable, .miniaturizable]
-        win.setContentSize(hosting.view.fittingSize)
-        win.center()
-        observeSettingsWindow(win, hosting: hosting)
-        settingsWindow = win
-        NSApp.activate(ignoringOtherApps: true)
-        win.makeKeyAndOrderFront(nil)
+        settingsWindowController.show()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -322,71 +301,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 scriptRunner.run(script)
             }
         )
-    }
-}
-
-private extension AppDelegate {
-    func observeSettingsWindow(_ win: NSWindow, hosting: NSHostingController<SettingsView>) {
-        clearSettingsObservers()
-        settingsSizeObservation = hosting.observe(\.preferredContentSize, options: [.new]) { [weak win] _, change in
-            guard let size = change.newValue, size != .zero else { return }
-            MainActor.assumeIsolated { win?.resizeContentKeepingTopLeft(to: size) }
-        }
-        settingsFitObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResizeNotification, object: win, queue: .main
-        ) { [weak win] _ in
-            MainActor.assumeIsolated { win?.slideOntoScreen() }
-        }
-        settingsCloseObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification, object: win, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                AppSettings.shared.cancelRecording()
-                self?.clearSettingsObservers()
-                self?.settingsWindow = nil
-            }
-        }
-    }
-
-    func clearSettingsObservers() {
-        settingsSizeObservation = nil
-        if let observer = settingsFitObserver {
-            NotificationCenter.default.removeObserver(observer)
-            settingsFitObserver = nil
-        }
-        if let observer = settingsCloseObserver {
-            NotificationCenter.default.removeObserver(observer)
-            settingsCloseObserver = nil
-        }
-    }
-}
-
-private extension NSWindow {
-    /// Moves the window up just enough that its bottom edge is on screen.
-    func slideOntoScreen() {
-        guard let visible = (screen ?? NSScreen.main)?.visibleFrame else { return }
-        let newY = WindowFit.originY(forHeight: frame.height, proposed: frame.minY, in: visible)
-        if newY != frame.minY { setFrameOrigin(NSPoint(x: frame.minX, y: newY)) }
-    }
-
-    /// Resize to a new content size, keeping the top-left corner where it is —
-    /// how Settings-style windows grow and shrink when tabs change. A plain
-    /// setContentSize pins the bottom-left instead, so the title bar would jump.
-    func resizeContentKeepingTopLeft(to contentSize: NSSize) {
-        var frame = frame
-        let topLeft = NSPoint(x: frame.minX, y: frame.maxY)
-        frame.size = frameRect(forContentRect: NSRect(origin: .zero, size: contentSize)).size
-        frame.origin = NSPoint(x: topLeft.x, y: topLeft.y - frame.height)
-        guard frame != self.frame else { return }
-        setFrame(frame, display: true, animate: true)
-    }
-}
-
-enum WindowFit {
-    /// The window's bottom edge (AppKit y) once it's pulled back onto
-    /// `visible`: a tab switch that grows the window downward slides it up
-    /// just enough to keep its bottom on screen, never past the top.
-    static func originY(forHeight height: CGFloat, proposed: CGFloat, in visible: CGRect) -> CGFloat {
-        min(max(proposed, visible.minY), max(visible.maxY - height, visible.minY))
     }
 }

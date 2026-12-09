@@ -4,7 +4,9 @@ All paths are relative to `Sources/keymonster/`.
 
 | File                                    | Responsibility                                                                                                                                                  |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `KeyMonsterApp.swift`                   | App entry point and `AppDelegate` — wires up the status item, watcher, panel, hotkeys, and store. Also routes the `snapshot` argument to the headless renderer. |
+| `KeyMonsterApp.swift`                   | App entry point and `AppDelegate` — launches `NSApplication` directly and wires up the menu bar, status item, watcher, panel, hotkeys, and store. Also routes debug CLI runners (`snapshot`, `screencast`, etc.). |
+| `AppMainMenu.swift`                     | AppKit main menu (`⌘,` Settings, `⌘W` Close, Edit, Window, Quit) replacing the SwiftUI `App` scene.                                                            |
+| `SettingsWindowController.swift`        | Owns the single Settings `NSWindow`, handles reuse/deminiaturize, auto-sizes to tabs (`WindowFit`), and cleans up observers on close.                          |
 | `ClipboardWatcher.swift`                | Polls `NSPasteboard` `changeCount` and reports new contents.                                                                                                    |
 | `ClipboardHistory.swift`                | Observable history model with search matching, dedup, and size cap; `ClipItem` / `ClipContent` types (headless — no AppKit).                                    |
 | `ClipboardHistory+AppKit.swift`         | The model's AppKit edge: pasteboard writer, app-icon lookup, `NSRunningApplication` convenience.                                                                |
@@ -66,7 +68,6 @@ All paths are relative to `Sources/keymonster/`.
 | `Hints/ScrollWheel.swift`               | Scroll-mode activation rules and `CGEvent` scroll-wheel synthesis.                                                                                             |
 | `Hints/ScrollDomainRule.swift`          | Pure per-site browser rule that picks the biggest scrollable pane for saved hostnames.                                                                         |
 | `Hints/ScrollDomainsEditor.swift`       | Settings UI for editing `AppSettings.largestScrollDomains`.                                                                                                    |
-| `Hints/ExperimentalHintsSection.swift`  | Mouse tab toggles for experimental hint-alignment options.                                                                                                     |
 | `Hints/TmuxPanes.swift`                 | Parses tmux client/pane layouts and computes per-pane frames inside kitty for scroll mode.                                                                     |
 | `Hints/KittyPadding.swift`              | Measures and caches kitty's `window_padding_width` via `kitty +runpy` and `TIOCGWINSZ` pixel dimensions.                                                     |
 | `Hints/TerminalPaths.swift`             | Pure regex candidate finder and filesystem resolver for `:line:col`-aware file paths on terminal grids.                                                        |

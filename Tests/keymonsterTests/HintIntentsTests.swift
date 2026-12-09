@@ -147,7 +147,6 @@ final class HintIntentControllerTests: XCTestCase {
         deps.scanAX = { AXHintTargetFinder.Scan(targets: targets, windowFrame: self.windowFrame) }
         deps.scanTerminal = { _, _ in KittyLinkScanner.Outcome() }
         deps.screenBounds = { $0 }
-        deps.centerSmallHints = { false }
         deps.isShiftHeld = isShiftHeld
         deps.filePathScript = { "/Users/ship/.bin/open-in-nvim" }
         deps.copyToClipboard = onCopy
