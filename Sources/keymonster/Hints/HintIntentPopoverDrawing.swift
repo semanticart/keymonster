@@ -4,13 +4,24 @@ import AppKit
 /// separate from `HintOverlayView.swift` so both stay focused and compact.
 extension HintOverlayView {
     private enum PopoverMetrics {
-        static let cardWidth: CGFloat = 276
-        static let cardPadding: CGFloat = 8
+        static let cardPadding = HintIntentPopoverLayout.cardPadding
         static let headerHeight: CGFloat = 26
         static let rowHeight: CGFloat = 28
         static let footerHeight: CGFloat = 22
         static let dividerGap: CGFloat = 4
         static let caretHeight: CGFloat = 6
+        static let rowSubtitleGap: CGFloat = 16
+        static let footerGap: CGFloat = 16
+    }
+
+    @MainActor
+    private enum PopoverFonts {
+        static let pill = NSFont.monospacedSystemFont(ofSize: 10, weight: .bold)
+        static let summary = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        static let key = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .bold)
+        static let title = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        static let subtitle = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        static let footer = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
     }
 
     private enum PopoverColors {
@@ -30,6 +41,41 @@ extension HintOverlayView {
         static let providerPillText = NSColor(calibratedRed: 0.85, green: 0.71, blue: 1.0, alpha: 1.0)
     }
 
+    static func popoverCardWidth(for popover: IntentPopover, in boundsWidth: CGFloat) -> CGFloat {
+        let pillWidth = ceil(NSAttributedString(
+            string: popover.kindLabel, attributes: [.font: PopoverFonts.pill]
+        ).size().width)
+        let summaryWidth = ceil(NSAttributedString(
+            string: popover.targetSummary, attributes: [.font: PopoverFonts.summary]
+        ).size().width)
+        let headerWidth = 2 + (pillWidth + 10) + 7 + summaryWidth + 2
+
+        let rowWidths = popover.items.map { item -> CGFloat in
+            let titleWidth = ceil(NSAttributedString(
+                string: item.title, attributes: [.font: PopoverFonts.title]
+            ).size().width)
+            if let subtitle = item.subtitle, !subtitle.isEmpty {
+                let subWidth = ceil(NSAttributedString(
+                    string: subtitle, attributes: [.font: PopoverFonts.subtitle]
+                ).size().width)
+                return 35 + titleWidth + PopoverMetrics.rowSubtitleGap + subWidth + 4
+            }
+            return 35 + titleWidth + 8
+        }
+
+        let leftFooterWidth = ceil(NSAttributedString(
+            string: "⇧\(popover.targetLabel.uppercased())", attributes: [.font: PopoverFonts.footer]
+        ).size().width)
+        let rightFooterWidth = ceil(NSAttributedString(
+            string: "⌫ back · ⎋ cancel", attributes: [.font: PopoverFonts.footer]
+        ).size().width)
+        let footerWidth = 4 + leftFooterWidth + PopoverMetrics.footerGap + rightFooterWidth + 4
+
+        return HintIntentPopoverLayout.cardWidth(
+            headerWidth: headerWidth, rowWidths: rowWidths, footerWidth: footerWidth, boundsWidth: boundsWidth
+        )
+    }
+
     func drawIntentPopover(_ popover: IntentPopover) {
         drawSpotlight(around: popover.target)
 
@@ -42,7 +88,8 @@ extension HintOverlayView {
             + PopoverMetrics.footerHeight
 
         let region = windowRegion.isEmpty ? bounds : windowRegion
-        let cardSize = CGSize(width: PopoverMetrics.cardWidth, height: cardHeight)
+        let cardWidth = Self.popoverCardWidth(for: popover, in: region.width)
+        let cardSize = CGSize(width: cardWidth, height: cardHeight)
         let layout = HintIntentPopoverLayout.layout(
             target: popover.target, cardSize: cardSize, bounds: region
         )
@@ -119,7 +166,7 @@ extension HintOverlayView {
             height: PopoverMetrics.headerHeight
         )
 
-        let pillFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .bold)
+        let pillFont = PopoverFonts.pill
         let (pillFill, pillTextColor): (NSColor, NSColor) = switch popover.kindLabel {
         case "FILE": (PopoverColors.filePillFill, PopoverColors.filePillText)
         case "URL": (PopoverColors.urlPillFill, PopoverColors.urlPillText)
@@ -143,11 +190,10 @@ extension HintOverlayView {
 
         let summaryParagraph = NSMutableParagraphStyle()
         summaryParagraph.lineBreakMode = .byTruncatingMiddle
-        let summaryFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         let summaryAttr = NSAttributedString(
             string: popover.targetSummary,
             attributes: [
-                .font: summaryFont,
+                .font: PopoverFonts.summary,
                 .foregroundColor: PopoverColors.mutedText,
                 .paragraphStyle: summaryParagraph
             ]
@@ -191,7 +237,7 @@ extension HintOverlayView {
         keycapPath.lineWidth = 1
         keycapPath.stroke()
 
-        let keyFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .bold)
+        let keyFont = PopoverFonts.key
         let keyAttr = NSAttributedString(
             string: String(item.key).uppercased(),
             attributes: [.font: keyFont, .foregroundColor: Self.ink]
@@ -202,29 +248,37 @@ extension HintOverlayView {
             y: keycapRect.midY - keyFont.ascender + keyFont.capHeight / 2
         ))
 
-        let titleFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-        let titleAttr = NSAttributedString(
-            string: item.title,
-            attributes: [.font: titleFont, .foregroundColor: PopoverColors.titleText]
-        )
-        let titleSize = titleAttr.size()
-        titleAttr.draw(at: CGPoint(
-            x: keycapRect.maxX + 9,
-            y: rowRect.midY - titleSize.height / 2
-        ))
-
-        if let subtitle = item.subtitle {
-            let subFont = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        var titleRightLimit = rowRect.maxX - 4
+        if let subtitle = item.subtitle, !subtitle.isEmpty {
             let subAttr = NSAttributedString(
                 string: subtitle,
-                attributes: [.font: subFont, .foregroundColor: PopoverColors.faintText]
+                attributes: [.font: PopoverFonts.subtitle, .foregroundColor: PopoverColors.faintText]
             )
             let subSize = subAttr.size()
-            subAttr.draw(at: CGPoint(
-                x: rowRect.maxX - subSize.width - 4,
-                y: rowRect.midY - subSize.height / 2
-            ))
+            let subX = rowRect.maxX - subSize.width - 4
+            subAttr.draw(at: CGPoint(x: subX, y: rowRect.midY - subSize.height / 2))
+            titleRightLimit = subX - 12
         }
+
+        let titleParagraph = NSMutableParagraphStyle()
+        titleParagraph.lineBreakMode = .byTruncatingTail
+        let titleAttr = NSAttributedString(
+            string: item.title,
+            attributes: [
+                .font: PopoverFonts.title,
+                .foregroundColor: PopoverColors.titleText,
+                .paragraphStyle: titleParagraph
+            ]
+        )
+        let titleSize = titleAttr.size()
+        let titleX = keycapRect.maxX + 9
+        let titleRect = CGRect(
+            x: titleX,
+            y: rowRect.midY - titleSize.height / 2,
+            width: max(0, titleRightLimit - titleX),
+            height: titleSize.height
+        )
+        titleAttr.draw(with: titleRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 
     private func drawPopoverFooter(_ targetLabel: String, in card: CGRect) {
@@ -238,7 +292,7 @@ extension HintOverlayView {
         PopoverColors.divider.setFill()
         CGRect(x: footerRect.minX, y: footerRect.minY, width: footerRect.width, height: 1).fill()
 
-        let footFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
+        let footFont = PopoverFonts.footer
         let leftAttr = NSAttributedString(
             string: "⇧\(targetLabel.uppercased())",
             attributes: [.font: footFont, .foregroundColor: PopoverColors.faintText]

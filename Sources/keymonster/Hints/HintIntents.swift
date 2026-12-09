@@ -97,6 +97,29 @@ enum HintIntentPopoverLayout {
 
     static let gap: CGFloat = 8
     static let caretHalfBase: CGFloat = 5
+    static let minCardWidth: CGFloat = 276
+    static let maxCardWidth: CGFloat = 640
+    static let horizontalMargin: CGFloat = 16
+    static let cardPadding: CGFloat = 8
+
+    static func cardWidth(
+        headerWidth: CGFloat,
+        rowWidths: [CGFloat],
+        footerWidth: CGFloat,
+        boundsWidth: CGFloat
+    ) -> CGFloat {
+        let widestInner = max(headerWidth, footerWidth, rowWidths.max() ?? 0)
+        let desired = ceil(widestInner) + cardPadding * 2
+        let upperBound: CGFloat
+        if boundsWidth > 0 {
+            let fitted = max(boundsWidth - horizontalMargin, min(boundsWidth, minCardWidth))
+            upperBound = min(maxCardWidth, fitted)
+        } else {
+            upperBound = maxCardWidth
+        }
+        let lowerBound = min(minCardWidth, upperBound)
+        return min(max(desired, lowerBound), upperBound)
+    }
 
     static func layout(target: CGRect, cardSize: CGSize, bounds: CGRect) -> Layout {
         let maxX = max(bounds.minX, bounds.maxX - cardSize.width)
