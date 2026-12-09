@@ -138,12 +138,24 @@ enum NotificationScanRunner {
     static func main() {
         guard let flagIndex = CommandLine.arguments.firstIndex(of: "notifscan"),
               CommandLine.arguments.count >= flagIndex + 2 else {
-            fputs("usage: keymonster notifscan <output-path>\n", stderr)
+            fputs("usage: keymonster notifscan [--verify-palette] <output-path>\n", stderr)
             exit(2)
         }
+        if CommandLine.arguments.dropFirst().contains("--verify-palette"),
+           let outPath = CommandLine.arguments.last {
+            Task { @MainActor in
+                await NotificationScanner.verifyPalette(outputPath: outPath)
+                exit(0)
+            }
+            RunLoop.main.run()
+            return
+        }
         let lines = NotificationDismisser.describeTargets()
-        try? (lines.joined(separator: "\n") + "\n(\(lines.count) target(s))\n")
-            .write(toFile: CommandLine.arguments[flagIndex + 1], atomically: true, encoding: .utf8)
+        let browsable = NotificationScanner.describeTargets()
+        let out = lines.joined(separator: "\n")
+            + "\n(\(lines.count) dismiss target(s))\n\n"
+            + browsable.joined(separator: "\n") + "\n"
+        try? out.write(toFile: CommandLine.arguments[flagIndex + 1], atomically: true, encoding: .utf8)
         exit(0)
     }
 }

@@ -42,3 +42,4 @@ extension HintModeController: DismissibleMode {}
 extension GridModeController: DismissibleMode {}
 extension ScrollModeController: DismissibleMode {}
 extension TextJumpController: DismissibleMode {}
+extension NotificationFinderController: DismissibleMode {}

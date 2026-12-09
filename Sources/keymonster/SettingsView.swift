@@ -47,11 +47,16 @@ struct SettingsView: View {
             bookmarksTab
                 .tabItem { Label("Palette", systemImage: "command") }
             NotificationsSettingsTab(
-                shortcut: $settings.dismissNotificationsShortcut,
-                isConflicting: isConflicting(settings.dismissNotificationsShortcut),
-                showAccessibilityNotice: settings.dismissNotificationsShortcut != nil && !accessTrusted
+                navigateShortcut: $settings.navigateNotificationsShortcut,
+                isNavigateConflicting: isConflicting(settings.navigateNotificationsShortcut),
+                dismissShortcut: $settings.dismissNotificationsShortcut,
+                isDismissConflicting: isConflicting(settings.dismissNotificationsShortcut),
+                showAccessibilityNotice: (
+                    settings.navigateNotificationsShortcut != nil
+                        || settings.dismissNotificationsShortcut != nil
+                ) && !accessTrusted
             )
-                .tabItem { Label("Notifications", systemImage: "bell.slash") }
+                .tabItem { Label("Notifications", systemImage: "bell") }
             scriptsTab
                 .tabItem { Label("Scripts", systemImage: "terminal") }
         }

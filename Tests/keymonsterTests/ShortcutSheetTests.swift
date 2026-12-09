@@ -10,11 +10,13 @@ final class ShortcutSheetTests: XCTestCase {
         clipboard: Shortcut? = nil,
         apps: [AppShortcut] = [],
         grid: Shortcut? = nil,
+        navigateNotifications: Shortcut? = nil,
         dismissNotifications: Shortcut? = nil,
         scripts: [ScriptShortcut] = []
     ) -> RegisteredShortcuts {
         RegisteredShortcuts(
             clipboard: clipboard, appShortcuts: apps, grid: grid,
+            navigateNotifications: navigateNotifications,
             dismissNotifications: dismissNotifications, scriptShortcuts: scripts
         )
     }
@@ -46,6 +48,10 @@ final class ShortcutSheetTests: XCTestCase {
         let clashing = ShortcutSheet(input(grid: ctrlJ, dismissNotifications: ctrlJ))
         XCTAssertEqual(entry("Dismiss Notifications", in: clashing)?.isConflicting, true)
         XCTAssertEqual(entry("Grid Click", in: clashing)?.isConflicting, true)
+
+        let navAssigned = ShortcutSheet(input(navigateNotifications: ctrlJ))
+        XCTAssertEqual(entry("Navigate Notifications", in: navAssigned)?.keyCaps, ["⌃", "J"])
+        XCTAssertEqual(entry("Navigate Notifications", in: navAssigned)?.isAssigned, true)
     }
 
     func testFocusEntriesNameTheirAppsAndEmptyOnesAreOmitted() {

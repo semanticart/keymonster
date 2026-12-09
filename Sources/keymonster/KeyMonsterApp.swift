@@ -70,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let externalEditor = ExternalEditorController()
     private let menuFinder = MenuFinderController()
     private let bookmarksFinder = BookmarksFinderController()
+    private let notificationFinder = NotificationFinderController()
     private let modeCoordinator = ModeCoordinator()
     private let scriptRunner = ScriptRunner()
     private let updater = Updater()
@@ -218,7 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func registerModesAndHotkeys(panelController: PanelController) {
         for mode in [
             panelController as DismissibleMode, hintMode, gridMode, scrollMode,
-            textJumpMode, menuFinder, bookmarksFinder
+            textJumpMode, menuFinder, bookmarksFinder, notificationFinder
         ] {
             modeCoordinator.register(mode)
         }
@@ -260,38 +261,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.modeCoordinator.dismissAll()
                 self?.appFocuser.focus(apps)
             },
-            hintLeft: { [weak self] in
-                guard let self else { return }
-                self.modeCoordinator.toggle(self.hintMode) { self.hintMode.toggle(button: .left) }
-            },
-            hintRight: { [weak self] in
-                guard let self else { return }
-                self.modeCoordinator.toggle(self.hintMode) { self.hintMode.toggle(button: .right) }
-            },
-            grid: { [weak self] in
-                guard let self else { return }
-                self.modeCoordinator.toggle(self.gridMode) { self.gridMode.toggle() }
-            },
-            scroll: { [weak self] in
-                guard let self else { return }
-                self.modeCoordinator.toggle(self.scrollMode) { self.scrollMode.toggle() }
-            },
-            textJump: { [weak self] in
-                guard let self else { return }
-                self.modeCoordinator.toggle(self.textJumpMode) { self.textJumpMode.toggle() }
-            },
+            hintLeft: modeToggle(hintMode) { $0.toggle(button: .left) },
+            hintRight: modeToggle(hintMode) { $0.toggle(button: .right) },
+            grid: modeToggle(gridMode) { $0.toggle() },
+            scroll: modeToggle(scrollMode) { $0.toggle() },
+            textJump: modeToggle(textJumpMode) { $0.toggle() },
             editInEditor: { [weak self] in
                 self?.modeCoordinator.dismissAll()
                 self?.externalEditor.trigger()
             },
-            menuSearch: { [weak self] in
-                guard let self else { return }
-                self.modeCoordinator.toggle(self.menuFinder) { self.menuFinder.toggle() }
-            },
-            bookmarks: { [weak self] in
-                guard let self else { return }
-                self.modeCoordinator.toggle(self.bookmarksFinder) { self.bookmarksFinder.toggle() }
-            },
+            menuSearch: modeToggle(menuFinder) { $0.toggle() },
+            bookmarks: modeToggle(bookmarksFinder) { $0.toggle() },
+            navigateNotifications: modeToggle(notificationFinder) { $0.toggle() },
             dismissNotifications: { [weak self] in
                 self?.modeCoordinator.dismissAll()
                 NotificationDismisser.dismissAll()
@@ -301,5 +282,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 scriptRunner.run(script)
             }
         )
+    }
+
+    private func modeToggle<M: DismissibleMode>(
+        _ mode: M,
+        _ action: @escaping @MainActor (M) -> Void
+    ) -> () -> Void {
+        { [weak self, weak mode] in
+            guard let self, let mode else { return }
+            self.modeCoordinator.toggle(mode) { action(mode) }
+        }
     }
 }

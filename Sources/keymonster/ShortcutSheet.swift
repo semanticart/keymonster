@@ -93,7 +93,12 @@ extension ShortcutSheet {
             Section(title: "Palette", symbol: "command", entries: [
                 entry("Open Palette", "Fuzzy-find and open a site, file, or folder", input.bookmarks)
             ], emptyNote: nil),
-            Section(title: "Notifications", symbol: "bell.slash", entries: [
+            Section(title: "Notifications", symbol: "bell", entries: [
+                entry(
+                    "Navigate Notifications",
+                    "Search, open, act on, or dismiss notifications in a floating panel",
+                    input.navigateNotifications
+                ),
                 entry("Dismiss Notifications", "Clear every notification banner on screen", input.dismissNotifications)
             ], emptyNote: nil),
             Section(title: "Scripts", symbol: "terminal", entries: scriptEntries,

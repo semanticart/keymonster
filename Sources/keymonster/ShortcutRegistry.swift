@@ -16,6 +16,7 @@ struct RegisteredShortcuts: Equatable {
         var editInEditor: () -> Void
         var menuSearch: () -> Void
         var bookmarks: () -> Void
+        var navigateNotifications: () -> Void
         var dismissNotifications: () -> Void
         var runScript: (ScriptShortcut) -> Void
     }
@@ -30,6 +31,7 @@ struct RegisteredShortcuts: Equatable {
     var editInEditor: Shortcut?
     var menuSearch: Shortcut?
     var bookmarks: Shortcut?
+    var navigateNotifications: Shortcut?
     var dismissNotifications: Shortcut?
     var scriptShortcuts: [ScriptShortcut]
     var suspendHotkeys: Bool
@@ -47,6 +49,7 @@ struct RegisteredShortcuts: Equatable {
             editInEditor: settings.editInEditorShortcut,
             menuSearch: settings.menuSearchShortcut,
             bookmarks: settings.bookmarksShortcut,
+            navigateNotifications: settings.navigateNotificationsShortcut,
             dismissNotifications: settings.dismissNotificationsShortcut,
             scriptShortcuts: settings.scriptShortcuts,
             suspendHotkeys: settings.suspendHotkeys
@@ -64,6 +67,7 @@ struct RegisteredShortcuts: Equatable {
         editInEditor: Shortcut? = nil,
         menuSearch: Shortcut? = nil,
         bookmarks: Shortcut? = nil,
+        navigateNotifications: Shortcut? = nil,
         dismissNotifications: Shortcut? = nil,
         scriptShortcuts: [ScriptShortcut] = [],
         suspendHotkeys: Bool = false
@@ -78,6 +82,7 @@ struct RegisteredShortcuts: Equatable {
         self.editInEditor = editInEditor
         self.menuSearch = menuSearch
         self.bookmarks = bookmarks
+        self.navigateNotifications = navigateNotifications
         self.dismissNotifications = dismissNotifications
         self.scriptShortcuts = scriptShortcuts
         self.suspendHotkeys = suspendHotkeys
@@ -86,7 +91,7 @@ struct RegisteredShortcuts: Equatable {
     private var singleShortcuts: [Shortcut?] {
         [
             clipboard, hintLeft, hintRight, grid, scroll, textJump,
-            editInEditor, menuSearch, bookmarks, dismissNotifications
+            editInEditor, menuSearch, bookmarks, navigateNotifications, dismissNotifications
         ]
     }
 
@@ -130,6 +135,7 @@ struct RegisteredShortcuts: Equatable {
             (editInEditor, handlers.editInEditor),
             (menuSearch, handlers.menuSearch),
             (bookmarks, handlers.bookmarks),
+            (navigateNotifications, handlers.navigateNotifications),
             (dismissNotifications, handlers.dismissNotifications)
         ])
         for script in scriptShortcuts where !script.isEmpty {

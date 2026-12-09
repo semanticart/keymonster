@@ -18,14 +18,15 @@ protocol NotificationTree {
 /// The display names Notification Center gives its dismiss verbs. English is
 /// always included; `localized(from:)` adds every translation Notification
 /// Center ships, so the match works whatever language it is running in.
-struct DismissNames {
+struct DismissNames: Sendable {
     private let lowercased: Set<String>
 
     init(_ names: some Sequence<String>) {
         lowercased = Set(names.map(Self.normalize))
     }
 
-    static let english = DismissNames(["Close", "Clear All", "Clear"])
+    static let dismissKeys = ["Close", "Clear All", "Clear"]
+    static let english = DismissNames(dismissKeys)
 
     func contains(_ name: String) -> Bool { lowercased.contains(Self.normalize(name)) }
 
@@ -37,25 +38,35 @@ struct DismissNames {
     static let loctableURL = URL(fileURLWithPath:
         "/System/Library/CoreServices/NotificationCenter.app/Contents/Resources/Localizable.loctable")
 
-    /// The verbs from a `Localizable.loctable` (`[language: [key: string]]`),
-    /// in every language, plus English. The keys are the English strings.
-    static func localized(fromTables tables: [String: Any]) -> DismissNames {
-        var names = ["Close", "Clear All", "Clear"]
+    /// Collects `keys` plus every translated value for each key across all
+    /// `[language: [key: string]]` tables in a `Localizable.loctable`.
+    static func localizedNames(for keys: [String], fromTables tables: [String: Any]) -> DismissNames {
+        var names = keys
         for case let table as [String: Any] in tables.values {
-            for key in ["Close", "Clear All", "Clear"] {
+            for key in keys {
                 if let translated = table[key] as? String { names.append(translated) }
             }
         }
         return DismissNames(names)
     }
 
-    /// Reads the loctable at `url`; English alone when it's missing or unreadable
-    /// (the file's layout is Apple's, and may differ on other macOS versions).
-    static func localized(from url: URL = loctableURL) -> DismissNames {
+    /// Reads the loctable at `url` and collects translations for `keys`; falls
+    /// back to English `keys` when missing or unreadable.
+    static func localizedNames(for keys: [String], from url: URL = loctableURL) -> DismissNames {
         guard let data = try? Data(contentsOf: url),
               let tables = try? PropertyListSerialization.propertyList(from: data, format: nil)
-                as? [String: Any] else { return .english }
-        return localized(fromTables: tables)
+                as? [String: Any] else { return DismissNames(keys) }
+        return localizedNames(for: keys, fromTables: tables)
+    }
+
+    /// The dismiss verbs from a `Localizable.loctable`, in every language plus English.
+    static func localized(fromTables tables: [String: Any]) -> DismissNames {
+        localizedNames(for: dismissKeys, fromTables: tables)
+    }
+
+    /// Reads the loctable at `url` for dismiss verbs; English alone when missing or unreadable.
+    static func localized(from url: URL = loctableURL) -> DismissNames {
+        localizedNames(for: dismissKeys, from: url)
     }
 }
 

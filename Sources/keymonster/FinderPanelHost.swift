@@ -134,6 +134,7 @@ final class FloatingPanelHost {
     private var awaitingActivation = false
 
     var onCommand: ((FinderCommand) -> Void)?
+    var onCustomKeyEvent: ((NSEvent) -> Bool)?
     var onHide: (() -> Void)?
 
     var isVisible: Bool { panel.isVisible }
@@ -287,6 +288,9 @@ final class FloatingPanelHost {
         guard panel.isKeyWindow, event.window === panel else { return event }
         if let textView = panel.firstResponder as? NSTextView, textView.hasMarkedText() {
             return event
+        }
+        if let onCustomKeyEvent, onCustomKeyEvent(event) {
+            return nil
         }
         guard let command = FinderCommand.from(
             keyCode: event.keyCode,

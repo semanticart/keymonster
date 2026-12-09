@@ -18,6 +18,7 @@ final class ShortcutRegistryTests: XCTestCase {
             editInEditor: { log.value.append("editInEditor") },
             menuSearch: { log.value.append("menuSearch") },
             bookmarks: { log.value.append("bookmarks") },
+            navigateNotifications: { log.value.append("navigateNotifications") },
             dismissNotifications: { log.value.append("dismissNotifications") },
             runScript: { log.value.append("script:\($0.displayName)") }
         )
@@ -58,6 +59,19 @@ final class ShortcutRegistryTests: XCTestCase {
         )
         XCTAssertTrue(registry.conflicts.isEmpty)
         XCTAssertEqual(registry.editingConflicts, [cmdA])
+    }
+
+    func testNavigateNotificationsBindingAndConflict() {
+        let log = Box<[String]>([])
+        let registry = RegisteredShortcuts(
+            navigateNotifications: cmdA,
+            dismissNotifications: cmdA
+        )
+        XCTAssertEqual(registry.conflicts, [cmdA])
+        let bindings = registry.bindings(handlers: makeHandlers(log: log))
+        XCTAssertEqual(bindings.count, 2)
+        bindings.forEach { $0.action() }
+        XCTAssertEqual(log.value, ["navigateNotifications", "dismissNotifications"])
     }
 }
 

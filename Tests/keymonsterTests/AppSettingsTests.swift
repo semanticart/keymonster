@@ -93,6 +93,19 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertNil(reloaded.bookmarksShortcut, "must not share a key with another shortcut")
     }
 
+    func testSettingNavigateNotificationsShortcutPersistsAndClears() {
+        let settings = AppSettings(defaults: defaults)
+        settings.navigateNotificationsShortcut = Shortcut(keyCode: 45, carbonModifiers: 0x0100 | 0x0800)
+
+        let reloaded = AppSettings(defaults: defaults)
+        XCTAssertEqual(reloaded.navigateNotificationsShortcut, settings.navigateNotificationsShortcut)
+        XCTAssertNil(reloaded.dismissNotificationsShortcut, "must not share a key with dismiss shortcut")
+
+        settings.navigateNotificationsShortcut = nil
+        XCTAssertNil(defaults.data(forKey: AppSettings.navigateNotificationsShortcutKey))
+        XCTAssertNil(AppSettings(defaults: defaults).navigateNotificationsShortcut)
+    }
+
     func testClearingDismissNotificationsShortcutRemovesIt() {
         let settings = AppSettings(defaults: defaults)
         settings.dismissNotificationsShortcut = Shortcut(keyCode: 2, carbonModifiers: 0x0100)

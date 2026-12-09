@@ -78,6 +78,7 @@ final class AppSettings: ObservableObject {
     static let textJumpShortcutKey = "textJumpShortcut"
     static let menuSearchShortcutKey = "menuSearchShortcut"
     static let bookmarksShortcutKey = "bookmarksShortcut"
+    static let navigateNotificationsShortcutKey = "navigateNotificationsShortcut"
     static let dismissNotificationsShortcutKey = "dismissNotificationsShortcut"
     static let editInEditorShortcutKey = "editInEditorShortcut"
     static let editorCommandKey = "editorCommand"
@@ -172,6 +173,12 @@ final class AppSettings: ObservableObject {
     /// panel; Return opens the highlighted one in the default browser.
     @Published var bookmarksShortcut: Shortcut? {
         didSet { persist(bookmarksShortcut, forKey: Self.bookmarksShortcutKey) }
+    }
+
+    /// Global shortcut that enters interactive keyboard navigation across live
+    /// notification banners and Notification Center items.
+    @Published var navigateNotificationsShortcut: Shortcut? {
+        didSet { persist(navigateNotificationsShortcut, forKey: Self.navigateNotificationsShortcutKey) }
     }
 
     /// Global shortcut that dismisses every notification currently on screen —
@@ -306,6 +313,7 @@ final class AppSettings: ObservableObject {
         textJumpShortcut = Self.loadShortcut(defaults, key: Self.textJumpShortcutKey)
         menuSearchShortcut = Self.loadShortcut(defaults, key: Self.menuSearchShortcutKey)
         bookmarksShortcut = Self.loadShortcut(defaults, key: Self.bookmarksShortcutKey)
+        navigateNotificationsShortcut = Self.loadShortcut(defaults, key: Self.navigateNotificationsShortcutKey)
         dismissNotificationsShortcut = Self.loadShortcut(defaults, key: Self.dismissNotificationsShortcutKey)
         editInEditorShortcut = Self.loadShortcut(defaults, key: Self.editInEditorShortcutKey)
         editorCommand = defaults.string(forKey: Self.editorCommandKey) ?? ""
