@@ -5,7 +5,7 @@ import Foundation
 /// typing its label.
 struct HintIntent: Equatable {
     enum Action: Equatable {
-        case copyURL(String)
+        case copyText(String)
         case openFile(FileTarget, intent: String)
         case runProviderAction(ProviderAction.Target, match: ProviderTarget)
     }
@@ -36,26 +36,61 @@ enum HintIntents {
         }
         if let url = target.linkURL {
             return [
-                HintIntent(key: "y", title: "Copy URL", subtitle: "clipboard", action: .copyURL(url))
+                HintIntent(key: "y", title: "Copy URL", subtitle: "clipboard", action: .copyText(url))
             ]
         }
         if let file = target.file {
-            return [
-                HintIntent(
-                    key: "w",
-                    title: "New kitty window",
-                    subtitle: "same tmux",
-                    action: .openFile(file, intent: "kitty-window")
-                ),
-                HintIntent(
-                    key: "s",
-                    title: "New tmux session",
-                    subtitle: nil,
-                    action: .openFile(file, intent: "tmux-session")
-                )
-            ]
+            return fileIntents(for: file)
         }
         return []
+    }
+
+    private static func fileIntents(for file: FileTarget) -> [HintIntent] {
+        var seen: Set<String> = [file.path]
+        var result: [HintIntent] = [
+            HintIntent(
+                key: "y",
+                title: "Copy path",
+                subtitle: "clipboard",
+                action: .copyText(file.path)
+            )
+        ]
+        if let line = file.line, seen.insert(file.pathWithLocation).inserted {
+            let suffix = file.column.map { ":\(line):\($0)" } ?? ":\(line)"
+            result.append(HintIntent(
+                key: "l",
+                title: "Copy path with line",
+                subtitle: suffix,
+                action: .copyText(file.pathWithLocation)
+            ))
+        }
+        if let printed = file.printed, !printed.isEmpty, seen.insert(printed).inserted {
+            result.append(HintIntent(
+                key: "p",
+                title: "Copy as printed",
+                subtitle: abbreviatedSubtitle(printed),
+                action: .copyText(printed)
+            ))
+        }
+        result.append(HintIntent(
+            key: "w",
+            title: "New kitty window",
+            subtitle: "same tmux",
+            action: .openFile(file, intent: "kitty-window")
+        ))
+        result.append(HintIntent(
+            key: "s",
+            title: "New tmux session",
+            subtitle: nil,
+            action: .openFile(file, intent: "tmux-session")
+        ))
+        return result
+    }
+
+    private static func abbreviatedSubtitle(_ text: String, maxLength: Int = 28) -> String {
+        guard text.count > maxLength else { return text }
+        let suffixCount = max(1, maxLength - 9)
+        return "\(text.prefix(8))…\(text.suffix(suffixCount))"
     }
 
     static func header(for target: HintTarget) -> Header {

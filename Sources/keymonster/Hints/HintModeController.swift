@@ -339,8 +339,8 @@ private extension HintModeController {
     func execute(_ intent: HintIntent, in session: Session) {
         dismiss()
         switch intent.action {
-        case .copyURL(let url):
-            deps.copyToClipboard(url)
+        case .copyText(let text):
+            deps.copyToClipboard(text)
         case .openFile(let file, let intentName):
             deps.openFile(file, filePathScript, intentName, session.app)
         case .runProviderAction(let target, let match):

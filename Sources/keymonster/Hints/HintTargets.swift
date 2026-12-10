@@ -6,6 +6,25 @@ struct FileTarget: Equatable {
     let path: String
     let line: Int?
     let column: Int?
+    /// Exact text (including any `:line[:column]` tail) as printed in the terminal.
+    let printed: String?
+
+    init(path: String, line: Int?, column: Int?, printed: String? = nil) {
+        self.path = path
+        self.line = line
+        self.column = column
+        self.printed = printed
+    }
+
+    var pathWithLocation: String {
+        Self.formatLocation(path, line: line, column: column)
+    }
+
+    static func formatLocation(_ base: String, line: Int?, column: Int?) -> String {
+        guard let line else { return base }
+        if let column { return "\(base):\(line):\(column)" }
+        return "\(base):\(line)"
+    }
 }
 
 /// A `! command` suggested in a Claude Code transcript, typed into that

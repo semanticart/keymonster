@@ -12,7 +12,7 @@ final class HintIntentsTests: XCTestCase {
         XCTAssertEqual(
             HintIntents.forTarget(urlTarget),
             [HintIntent(key: "y", title: "Copy URL", subtitle: "clipboard",
-                        action: .copyURL("https://example.com/pr/1"))]
+                        action: .copyText("https://example.com/pr/1"))]
         )
 
         let file = FileTarget(path: "/Users/ship/src/app.swift", line: 42, column: 3)
@@ -20,6 +20,10 @@ final class HintIntentsTests: XCTestCase {
         XCTAssertEqual(
             HintIntents.forTarget(fileTarget),
             [
+                HintIntent(key: "y", title: "Copy path", subtitle: "clipboard",
+                           action: .copyText("/Users/ship/src/app.swift")),
+                HintIntent(key: "l", title: "Copy path with line", subtitle: ":42:3",
+                           action: .copyText("/Users/ship/src/app.swift:42:3")),
                 HintIntent(key: "w", title: "New kitty window", subtitle: "same tmux",
                            action: .openFile(file, intent: "kitty-window")),
                 HintIntent(key: "s", title: "New tmux session", subtitle: nil,
@@ -275,6 +279,35 @@ final class HintIntentControllerTests: XCTestCase {
         XCTAssertEqual(harness.overlay.shownPopovers.count, 1)
         harness.keyInput.send(.escape)
         XCTAssertFalse(harness.controller.isActive)
+    }
+
+    func testHintModeShiftOnFileCopiesPathLocationOrPrintedText() async {
+        let file = FileTarget(
+            path: "/Users/ship/src/app.swift", line: 88, column: 4, printed: "src/app.swift:88:4"
+        )
+        var copied: [String] = []
+        var openedFiles = 0
+        let harness = makeController(
+            targets: [HintTarget(frame: CGRect(x: 40, y: 90, width: 160, height: 16), file: file)],
+            onCopy: { copied.append($0) },
+            onFile: { _, _, _ in openedFiles += 1 }
+        )
+
+        let cases: [(key: Character, expected: String)] = [
+            ("y", "/Users/ship/src/app.swift"),
+            ("l", "/Users/ship/src/app.swift:88:4"),
+            ("p", "src/app.swift:88:4")
+        ]
+        for entry in cases {
+            harness.controller.toggle(button: .left)
+            await waitUntil { !harness.overlay.shownLabels.isEmpty }
+            let label = harness.overlay.shownLabels[0]
+            harness.keyInput.send(.letter(label.first!, shifted: true))
+            harness.keyInput.send(.letter(entry.key, shifted: false))
+            XCTAssertFalse(harness.controller.isActive)
+            XCTAssertEqual(copied.last, entry.expected)
+        }
+        XCTAssertEqual(openedFiles, 0)
     }
 }
 

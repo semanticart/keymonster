@@ -8,6 +8,11 @@ struct TerminalPathCandidate: Equatable {
     let line: Int?
     let column: Int?
     let spans: [CellSpan]
+
+    /// Exact path string as printed on screen, including any `:line[:column]` suffix.
+    var printedText: String {
+        FileTarget.formatLocation(text, line: line, column: column)
+    }
 }
 
 extension TerminalLinks {

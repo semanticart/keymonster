@@ -300,7 +300,12 @@ enum KittyLinkScanner {
                     return fileExists
                 }
             ) else { return nil }
-            return (FileTarget(path: path, line: candidate.line, column: candidate.column), candidate.spans)
+            return (
+                FileTarget(
+                    path: path, line: candidate.line, column: candidate.column, printed: candidate.printedText
+                ),
+                candidate.spans
+            )
         }
     }
 

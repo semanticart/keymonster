@@ -220,6 +220,7 @@ final class TerminalPathTests: XCTestCase {
         XCTAssertEqual(found[0].text, "src/a.swift")
         XCTAssertEqual(found[0].line, 12)
         XCTAssertEqual(found[0].column, 5)
+        XCTAssertEqual(found[0].printedText, "src/a.swift:12:5")
         XCTAssertEqual(found[0].spans, [CellSpan(row: 0, startColumn: 2, endColumn: 18)])
     }
 
@@ -227,6 +228,7 @@ final class TerminalPathTests: XCTestCase {
         let found = TerminalLinks.findPaths(inANSI: "a/b.go:7:content", columns: 80)
         XCTAssertEqual(found.first?.line, 7)
         XCTAssertNil(found.first?.column)
+        XCTAssertEqual(found.first?.printedText, "a/b.go:7")
     }
 
     func testTrailingSentencePunctuationIsDropped() {
