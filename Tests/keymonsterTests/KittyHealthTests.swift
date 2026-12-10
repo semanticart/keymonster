@@ -109,10 +109,27 @@ final class KittyHealthTests: XCTestCase {
         XCTAssertEqual(report.items.first?.level, .healthy)
     }
 
-    func testSplitsWarn() {
-        let issue = KittyHealth.check(environment(listing: lsOutput(windows: 2))).firstIssue
-        XCTAssertEqual(issue?.level, .warning)
-        XCTAssertEqual(issue?.title, "Splits")
+    func testUnsupportedSplitsWarnButSupportedSplitsAreHealthy() {
+        let unsupported = KittyHealth.check(environment(listing: lsOutput(windows: 2))).firstIssue
+        XCTAssertEqual(unsupported?.level, .warning)
+        XCTAssertEqual(unsupported?.title, "Splits")
+
+        let supportedSplits = Data(#"""
+            [{
+              "is_focused": true,
+              "tabs": [{
+                "is_active": true,
+                "layout": "splits",
+                "groups": [{"id": 1, "windows": [1]}, {"id": 5, "windows": [14]}],
+                "layout_state": {"pairs": {"bias": 0.75, "one": 1, "two": 5}},
+                "windows": [
+                  {"id": 1, "columns": 152, "lines": 58},
+                  {"id": 14, "columns": 50, "lines": 58}
+                ]
+              }]
+            }]
+            """#.utf8)
+        XCTAssertNil(KittyHealth.check(environment(listing: supportedSplits)).firstIssue)
     }
 
     func testTmuxWithoutHyperlinksWarnsAndWithItDoesNot() {

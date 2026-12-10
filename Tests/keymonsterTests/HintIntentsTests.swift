@@ -154,7 +154,7 @@ final class HintIntentControllerTests: XCTestCase {
         deps.isShiftHeld = isShiftHeld
         deps.filePathScript = { "/Users/ship/.bin/open-in-nvim" }
         deps.copyToClipboard = onCopy
-        deps.openURL = { url, _ in onURL(url) }
+        deps.openURL = { url, _, _ in onURL(url) }
         deps.openFile = { file, script, intent, _ in onFile(file, script, intent) }
         deps.click = { _, button in onClick(button) }
         return TestHarness(

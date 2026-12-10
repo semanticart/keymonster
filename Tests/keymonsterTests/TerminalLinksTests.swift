@@ -162,7 +162,7 @@ final class KittyRemoteTests: XCTestCase {
         XCTAssertNil(KittyRemote.focusedWindowSize(inLS: listing(tabActive: false)))
     }
 
-    func testSplitsAreRefusedBecauseTheirGeometryIsUnknown() {
+    func testUnsupportedSplitsAreRefusedBecauseTheirGeometryIsUnknown() {
         XCTAssertNil(KittyRemote.focusedWindowSize(inLS: listing(windows: 2)))
     }
 
@@ -176,8 +176,52 @@ final class KittyRemoteTests: XCTestCase {
             asked.append(subcommand)
             return subcommand[0] == "ls" ? self.listing() : Data("hello\n".utf8)
         }
-        XCTAssertEqual(screen, KittyRemote.Screen(ansiText: "hello\n", columns: 193, lines: 65))
+        XCTAssertEqual(screen, KittyRemote.Screen(ansiText: "hello\n", columns: 193, lines: 65, windowID: 1))
+        XCTAssertEqual(asked.last, ["get-text", "--match", "id:1", "--ansi"])
+    }
+
+    func testScreenFallsBackToFocusedMatchWhenWindowIDIsOmitted() {
+        let listingData = Data(
+            #"[{"is_focused": true, "tabs": [{"is_active": true, "windows": [{"columns": 80, "lines": 24}]}]}]"#.utf8
+        )
+        var asked: [[String]] = []
+        let screen = KittyRemote.screen { subcommand in
+            asked.append(subcommand)
+            return subcommand[0] == "ls" ? listingData : Data("hi\n".utf8)
+        }
+        XCTAssertEqual(screen, KittyRemote.Screen(ansiText: "hi\n", columns: 80, lines: 24))
         XCTAssertEqual(asked.last, ["get-text", "--match", "state:focused", "--ansi"])
+    }
+
+    func testScreenReadsLargestWindowInSplitsTabWhenSidebarIsFocused() {
+        let listingData = Data(#"""
+            [{
+              "is_focused": true,
+              "tabs": [{
+                "is_active": true,
+                "layout": "splits",
+                "groups": [{"id": 1, "windows": [1]}, {"id": 5, "windows": [14]}],
+                "layout_state": {"pairs": {"bias": 0.75, "one": 1, "two": 5}},
+                "windows": [
+                  {"id": 1, "columns": 152, "lines": 58, "is_focused": false},
+                  {"id": 14, "columns": 50, "lines": 58, "is_focused": true}
+                ]
+              }]
+            }]
+            """#.utf8)
+        var asked: [[String]] = []
+        let screen = KittyRemote.screen { subcommand in
+            asked.append(subcommand)
+            return subcommand[0] == "ls" ? listingData : Data("main\n".utf8)
+        }
+        XCTAssertEqual(asked.last, ["get-text", "--match", "id:1", "--ansi"])
+        XCTAssertEqual(
+            screen,
+            KittyRemote.Screen(
+                ansiText: "main\n", columns: 152, lines: 58, windowID: 1,
+                normalizedRect: CGRect(x: 0, y: 0, width: 0.75, height: 1)
+            )
+        )
     }
 
     func testOpenLinkAsksKittyToOpenTheURL() {
@@ -188,6 +232,14 @@ final class KittyRemoteTests: XCTestCase {
         }
         XCTAssertTrue(opened)
         XCTAssertEqual(asked, [["action", "open_url", "https://example.com/x"]])
+
+        asked.removeAll()
+        let targeted = KittyRemote.openLink("https://example.com/x", windowID: 1) { subcommand in
+            asked.append(subcommand)
+            return Data()
+        }
+        XCTAssertTrue(targeted)
+        XCTAssertEqual(asked, [["action", "--match", "id:1", "open_url", "https://example.com/x"]])
         XCTAssertFalse(KittyRemote.openLink("https://example.com/x") { _ in nil })
     }
 

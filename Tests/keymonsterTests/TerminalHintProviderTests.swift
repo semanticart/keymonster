@@ -220,7 +220,7 @@ final class TerminalHintProviderControllerTests: XCTestCase {
         deps.screenBounds = { $0 }
         deps.isShiftHeld = { false }
         deps.copyToClipboard = onCopy
-        deps.openURL = { url, _ in onURL(url) }
+        deps.openURL = { url, _, _ in onURL(url) }
         deps.runProviderScript = { script, match, key, label, _ in
             onScript(ProviderScriptCall(script: script, match: match, key: key, label: label))
         }

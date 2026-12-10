@@ -106,8 +106,8 @@ extension HintModeController {
         var openFile: @MainActor (FileTarget, String, String?, NSRunningApplication?) -> Void = {
             KittyLinkScanner.open($0, script: $1, intent: $2, in: $3)
         }
-        var openURL: @MainActor (String, NSRunningApplication) -> Void = {
-            KittyLinkScanner.open($0, in: $1)
+        var openURL: @MainActor (String, Int?, NSRunningApplication) -> Void = {
+            KittyLinkScanner.open($0, windowID: $1, in: $2)
         }
         var openExternalURL: @MainActor (String) -> Void = {
             if let target = URL(string: $0) { NSWorkspace.shared.open(target) }

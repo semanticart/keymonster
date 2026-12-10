@@ -34,6 +34,14 @@ struct BangTarget: Equatable {
     let command: String
     /// The tmux pane it was read from; nil when kitty isn't running tmux.
     let paneID: String?
+    /// The kitty window ID it was read from, when not inside tmux.
+    let kittyWindowID: Int?
+
+    init(command: String, paneID: String?, kittyWindowID: Int? = nil) {
+        self.command = command
+        self.paneID = paneID
+        self.kittyWindowID = kittyWindowID
+    }
 }
 
 /// An action offered by a Kitty hint provider on a matched terminal span.
@@ -86,9 +94,12 @@ struct HintTarget: Equatable {
     /// Set for a custom match emitted by a Kitty hint provider script.
     let provider: ProviderTarget?
 
+    /// The kitty window ID that produced this target, when known.
+    let kittyWindowID: Int?
+
     init(
         frame: CGRect, role: String? = nil, linkURL: String? = nil, file: FileTarget? = nil,
-        bang: BangTarget? = nil, provider: ProviderTarget? = nil
+        bang: BangTarget? = nil, provider: ProviderTarget? = nil, kittyWindowID: Int? = nil
     ) {
         self.frame = frame
         self.role = role
@@ -96,6 +107,7 @@ struct HintTarget: Equatable {
         self.file = file
         self.bang = bang
         self.provider = provider
+        self.kittyWindowID = kittyWindowID
     }
 
     /// Where a synthesized click should land. CGEvent uses the same top-left

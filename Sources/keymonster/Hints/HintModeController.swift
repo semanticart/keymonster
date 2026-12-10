@@ -297,7 +297,7 @@ private extension HintModeController {
         } else if let file = target.file {
             deps.openFile(file, filePathScript, nil, session.app)
         } else if let url = target.linkURL, let app = session.app {
-            deps.openURL(url, app)
+            deps.openURL(url, target.kittyWindowID, app)
         } else {
             deps.click(target.clickPoint, button)
         }
@@ -362,7 +362,7 @@ private extension HintModeController {
             deps.copyToClipboard(text)
         case .url(let url):
             if let app = session.app {
-                deps.openURL(url, app)
+                deps.openURL(url, nil, app)
             } else {
                 deps.openExternalURL(url)
             }

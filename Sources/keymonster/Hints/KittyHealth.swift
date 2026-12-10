@@ -70,10 +70,10 @@ struct KittyHealth: Equatable {
         }
 
         var items = [Item(title: "Remote control", level: .healthy, detail: "Connected to kitty")]
-        if KittyRemote.activeTabWindowCounts(inLS: listing).contains(where: { $0 > 1 }) {
+        if KittyRemote.hasUnsupportedActiveTabLayout(inLS: listing) {
             items.append(Item(
                 title: "Splits", level: .warning,
-                detail: "A kitty tab has split windows; hints work in single-window tabs only."
+                detail: "A kitty tab has split windows in a layout keymonster couldn't map; hints may not work there."
             ))
         }
         if let features = environment.tmuxTerminalFeatures,

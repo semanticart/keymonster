@@ -40,10 +40,10 @@ struct TerminalGrid: Equatable {
     /// One target per link, labeled on its first row — where it reads naturally.
     /// Committing opens `link.url` itself, so where on the link the badge sits
     /// doesn't matter to the result.
-    func targets(for links: [TerminalLink]) -> [HintTarget] {
+    func targets(for links: [TerminalLink], windowID: Int? = nil) -> [HintTarget] {
         links.compactMap { link in
             guard let span = link.spans.first, span.row < lines else { return nil }
-            return HintTarget(frame: rect(for: span), role: "AXLink", linkURL: link.url)
+            return HintTarget(frame: rect(for: span), role: "AXLink", linkURL: link.url, kittyWindowID: windowID)
         }
     }
 

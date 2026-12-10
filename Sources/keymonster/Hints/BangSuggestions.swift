@@ -193,11 +193,12 @@ enum BangSuggestions {
         return run(["send-keys", "-t", pane, "-l", text]) != nil
     }
 
-    /// Types `!command` into the focused kitty window, without submitting it.
-    static func type(_ command: String, kitty run: KittyRemote.Runner) -> Bool {
+    /// Types `!command` into the targeted (or focused) kitty window, without submitting it.
+    static func type(_ command: String, windowID: Int? = nil, kitty run: KittyRemote.Runner) -> Bool {
         // send-text reads backslash escapes in its argument.
         let text = "!" + command.replacingOccurrences(of: "\\", with: "\\\\")
-        return run(["send-text", "--match", "state:focused", text]) != nil
+        let match = windowID.map { "id:\($0)" } ?? "state:focused"
+        return run(["send-text", "--match", match, text]) != nil
     }
 }
 

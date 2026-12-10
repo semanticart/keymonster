@@ -152,14 +152,15 @@ enum KittyTmuxScroll {
               let panes = TmuxPanes.panes(foregroundPIDs: window.foregroundPIDs, run: tmux) else {
             return nil
         }
+        let slotFrame = KittyLayout.slotFrame(of: window.normalizedRect, in: textArea)
         let padding = KittyPadding.of(
             pid: pid,
             executableURL: executableURL,
-            frame: textArea,
-            foregroundPIDs: window.foregroundPIDs,
+            frame: slotFrame,
+            foregroundPIDs: window.ttyPIDs,
             backingScale: backingScale
         )
-        let grid = TerminalGrid(frame: padding.inset(textArea), columns: window.columns, lines: window.lines)
+        let grid = TerminalGrid(frame: padding.inset(slotFrame), columns: window.columns, lines: window.lines)
         let frames = TmuxPanes.frames(of: panes, in: grid)
         log.debug("tmux panes: \(frames.count)")
         return frames

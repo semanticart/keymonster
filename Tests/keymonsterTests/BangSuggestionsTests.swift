@@ -148,4 +148,14 @@ final class BangSuggestionsTests: XCTestCase {
         XCTAssertTrue(typed)
         XCTAssertEqual(calls, [["send-text", "--match", "state:focused", #"!printf 'a\\n'"#]])
     }
+
+    func testTypingThroughKittyTargetsWindowIDWhenGiven() {
+        var calls: [[String]] = []
+        let typed = BangSuggestions.type("ls", windowID: 1, kitty: {
+            calls.append($0)
+            return Data()
+        })
+        XCTAssertTrue(typed)
+        XCTAssertEqual(calls, [["send-text", "--match", "id:1", "!ls"]])
+    }
 }
