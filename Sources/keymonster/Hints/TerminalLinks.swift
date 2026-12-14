@@ -30,7 +30,7 @@ enum TerminalLinks {
     /// Stops at whitespace, quotes, angle brackets, and box-drawing glyphs (TUIs
     /// draw their borders right up against the text).
     private static let urlPattern = try! NSRegularExpression( // swiftlint:disable:this force_try
-        pattern: "(?:https?|file)://[^\\s<>\"'`\\u2500-\\u257F]+"
+        pattern: "(?:https?|file|chrome)://[^\\s<>\"'`\\u2500-\\u257F]+"
     )
 
     fileprivate struct Cell {

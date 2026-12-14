@@ -18,6 +18,28 @@ final class TerminalLinksTests: XCTestCase {
         ])
     }
 
+    func testBareChromeURLIsDetected() {
+        let text = "open chrome://extensions and chrome://flags/#enable-gpu or (chrome://settings/passwords)."
+        XCTAssertEqual(TerminalLinks.find(inANSI: text, columns: 120), [
+            TerminalLink(url: "chrome://extensions", spans: [CellSpan(row: 0, startColumn: 5, endColumn: 24)]),
+            TerminalLink(url: "chrome://flags/#enable-gpu", spans: [CellSpan(row: 0, startColumn: 29, endColumn: 55)]),
+            TerminalLink(url: "chrome://settings/passwords", spans: [CellSpan(row: 0, startColumn: 60, endColumn: 87)])
+        ])
+        let wrapped = "go: chrome://settings/" + String(repeating: "a", count: 30) + " end"
+        XCTAssertEqual(TerminalLinks.find(inANSI: wrapped, columns: 30), [
+            TerminalLink(url: "chrome://settings/" + String(repeating: "a", count: 30), spans: [
+                CellSpan(row: 0, startColumn: 4, endColumn: 30), CellSpan(row: 1, startColumn: 0, endColumn: 22)
+            ])
+        ])
+    }
+
+    func testChromeHyperlinkIsDetectedWithoutDuplication() {
+        let text = "open " + osc8("chrome://inspect/#devices", "chrome://inspect/#devices or DevTools") + " now"
+        XCTAssertEqual(TerminalLinks.find(inANSI: text, columns: 80), [
+            TerminalLink(url: "chrome://inspect/#devices", spans: [CellSpan(row: 0, startColumn: 5, endColumn: 42)])
+        ])
+    }
+
     func testHyperlinkYieldsItsTargetAndLabelCells() {
         let text = "linked: " + osc8("https://example.com/linked", "Docs link text", params: "id=tmux1") + " after"
         XCTAssertEqual(TerminalLinks.find(inANSI: text, columns: 80), [
@@ -291,6 +313,7 @@ final class TerminalPathTests: XCTestCase {
 
     func testURLsAreNotMistakenForPaths() {
         XCTAssertEqual(texts("open https://example.com/a/b.html please"), [])
+        XCTAssertEqual(texts("open chrome://settings/passwords please"), [])
     }
 
     func testHyperlinkLabelsAreSkipped() {
@@ -319,5 +342,58 @@ final class TerminalPathTests: XCTestCase {
         XCTAssertEqual(resolve("/etc/hosts"), "/etc/hosts")
         XCTAssertNil(resolve("and/or"))
         XCTAssertNil(resolve("src/x.go", cwd: nil))
+    }
+}
+
+/// Direct Google Chrome routing for `chrome://` links in kitty hint mode.
+final class KittyLinkScannerChromeTests: XCTestCase {
+    func testIsChromeURL() {
+        for url in ["chrome://extensions", "CHROME://Settings", "chrome://flags/#a"] {
+            XCTAssertTrue(KittyLinkScanner.isChromeURL(url))
+        }
+        for url in ["https://chrome.com", "file:///chrome", "mychrome://x", "chrome"] {
+            XCTAssertFalse(KittyLinkScanner.isChromeURL(url))
+        }
+    }
+
+    func testChromeApplicationURLPrefersRunningThenInstalled() {
+        let stable = URL(fileURLWithPath: "/Applications/Google Chrome.app")
+        let beta = URL(fileURLWithPath: "/Applications/Google Chrome Beta.app")
+        let canary = URL(fileURLWithPath: "/Applications/Google Chrome Canary.app")
+        func resolve(_ running: [String: URL], _ installed: [String: URL] = [:]) -> URL? {
+            KittyLinkScanner.chromeApplicationURL(runningBundleURLs: running) { installed[$0] }
+        }
+
+        XCTAssertEqual(resolve(["com.google.Chrome.canary": canary], ["com.google.Chrome": stable]), canary)
+        XCTAssertEqual(resolve(["com.google.Chrome": stable, "com.google.Chrome.canary": canary]), stable)
+        XCTAssertEqual(resolve([:], ["com.google.Chrome.beta": beta, "com.google.Chrome.canary": canary]), beta)
+        XCTAssertNil(resolve([:]))
+    }
+
+    func testRouteOpenDispatchesChromeDirectlyAndOtherSchemesThroughKitty() {
+        var chrome: [URL] = [], kitty: [(String, Int?)] = [], fallback: [URL] = []
+        func run(_ url: String, windowID: Int? = nil, kittySucceeds: Bool = true) {
+            chrome = []; kitty = []; fallback = []
+            KittyLinkScanner.routeOpen(
+                url, windowID: windowID,
+                openChrome: { chrome.append($0) },
+                openViaKitty: { kitty.append(($0, $1)); return kittySucceeds },
+                openDefault: { fallback.append($0) }
+            )
+        }
+
+        run("chrome://extensions", windowID: 7)
+        XCTAssertEqual(chrome, [URL(string: "chrome://extensions")!])
+        XCTAssertTrue(kitty.isEmpty && fallback.isEmpty)
+
+        run("https://example.com", windowID: 7)
+        XCTAssertTrue(chrome.isEmpty && fallback.isEmpty)
+        XCTAssertEqual(kitty.first?.0, "https://example.com")
+        XCTAssertEqual(kitty.first?.1, 7)
+
+        run("https://example.com/fallback", kittySucceeds: false)
+        XCTAssertTrue(chrome.isEmpty)
+        XCTAssertEqual(kitty.count, 1)
+        XCTAssertEqual(fallback, [URL(string: "https://example.com/fallback")!])
     }
 }

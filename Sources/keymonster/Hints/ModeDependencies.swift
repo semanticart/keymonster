@@ -110,7 +110,11 @@ extension HintModeController {
             KittyLinkScanner.open($0, windowID: $1, in: $2)
         }
         var openExternalURL: @MainActor (String) -> Void = {
-            if let target = URL(string: $0) { NSWorkspace.shared.open(target) }
+            if KittyLinkScanner.isChromeURL($0) {
+                KittyLinkScanner.openInChrome($0)
+            } else if let target = URL(string: $0) {
+                NSWorkspace.shared.open(target)
+            }
         }
         var runProviderScript: @MainActor (
             String, ProviderTarget, Character?, String?, NSRunningApplication?

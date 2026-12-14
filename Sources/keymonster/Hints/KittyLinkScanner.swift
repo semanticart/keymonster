@@ -195,17 +195,27 @@ enum KittyLinkScanner {
         ScriptRunner().run(ScriptShortcut(path: script), arguments: [match.value], environment: environment)
     }
 
-    /// Opens `url` through kitty, falling back to the system's default handler
-    /// when kitty's remote control isn't there to ask.
+    /// Opens `url` directly in Google Chrome for `chrome://` links; otherwise
+    /// opens through kitty, falling back to the system's default handler when
+    /// kitty's remote control isn't there to ask.
     static func open(_ url: String, windowID: Int? = nil, in app: NSRunningApplication) {
         let pid = app.processIdentifier
         let bundleURL = app.bundleURL
         Task.detached(priority: .userInitiated) {
-            if let run = KittyRemote.runner(pid: pid, bundleURL: bundleURL),
-               KittyRemote.openLink(url, windowID: windowID, run: run) { return }
-            await MainActor.run {
-                if let target = URL(string: url) { NSWorkspace.shared.open(target) }
-            }
+            routeOpen(
+                url,
+                windowID: windowID,
+                openChrome: { target in
+                    Task { @MainActor in openInChrome(target) }
+                },
+                openViaKitty: { link, winID in
+                    guard let run = KittyRemote.runner(pid: pid, bundleURL: bundleURL) else { return false }
+                    return KittyRemote.openLink(link, windowID: winID, run: run)
+                },
+                openDefault: { target in
+                    Task { @MainActor in NSWorkspace.shared.open(target) }
+                }
+            )
         }
     }
 
@@ -220,5 +230,91 @@ enum KittyLinkScanner {
             if values[0] as? String == "AXTextArea" { return AXClient.frame(of: child) }
         }
         return AXClient.frame(of: window)
+    }
+}
+
+extension KittyLinkScanner {
+    nonisolated static let chromeBundleIDs = [
+        "com.google.Chrome",
+        "com.google.Chrome.beta",
+        "com.google.Chrome.dev",
+        "com.google.Chrome.canary"
+    ]
+
+    nonisolated static func isChromeURL(_ url: String) -> Bool {
+        URL(string: url)?.scheme?.lowercased() == "chrome"
+    }
+
+    nonisolated static func chromeApplicationURL(
+        runningBundleURLs: [String: URL],
+        installedURL: (String) -> URL?
+    ) -> URL? {
+        for bundleID in chromeBundleIDs {
+            if let running = runningBundleURLs[bundleID] { return running }
+        }
+        for bundleID in chromeBundleIDs {
+            if let installed = installedURL(bundleID) { return installed }
+        }
+        return nil
+    }
+
+    private static func chromeApplicationURL() -> URL? {
+        var running: [String: URL] = [:]
+        for app in NSWorkspace.shared.runningApplications {
+            guard let bundleID = app.bundleIdentifier,
+                  let bundleURL = app.bundleURL,
+                  running[bundleID] == nil else { continue }
+            running[bundleID] = bundleURL
+        }
+        return chromeApplicationURL(
+            runningBundleURLs: running,
+            installedURL: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+        )
+    }
+
+    nonisolated static func routeOpen(
+        _ url: String,
+        windowID: Int? = nil,
+        openChrome: (URL) -> Void,
+        openViaKitty: (String, Int?) -> Bool,
+        openDefault: (URL) -> Void
+    ) {
+        if isChromeURL(url) {
+            if let target = URL(string: url) { openChrome(target) }
+            return
+        }
+        if openViaKitty(url, windowID) { return }
+        if let target = URL(string: url) { openDefault(target) }
+    }
+
+    static func openInChrome(_ url: String) {
+        guard let target = URL(string: url) else {
+            log.error("invalid chrome URL: \(url, privacy: .public)")
+            NSSound.beep()
+            return
+        }
+        openInChrome(target)
+    }
+
+    static func openInChrome(_ target: URL) {
+        guard let chromeAppURL = chromeApplicationURL() else {
+            log.error("Google Chrome not found to open \(target.absoluteString, privacy: .public)")
+            NSSound.beep()
+            return
+        }
+        Task { @MainActor in
+            do {
+                _ = try await NSWorkspace.shared.open(
+                    [target],
+                    withApplicationAt: chromeAppURL,
+                    configuration: NSWorkspace.OpenConfiguration()
+                )
+            } catch {
+                log.error(
+                    "failed to open \(target.absoluteString, privacy: .public) in Chrome: \(error)"
+                )
+                NSSound.beep()
+            }
+        }
     }
 }

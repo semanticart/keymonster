@@ -70,6 +70,12 @@ final class HintIntentsTests: XCTestCase {
             HintIntents.header(for: httpURL),
             HintIntents.Header(kindLabel: "URL", summary: "localhost:8000/docs")
         )
+
+        let chromeURL = HintTarget(frame: frame, linkURL: "chrome://extensions")
+        XCTAssertEqual(
+            HintIntents.header(for: chromeURL),
+            HintIntents.Header(kindLabel: "URL", summary: "chrome://extensions")
+        )
     }
 
     func testPopoverLayoutPlacesBelowWhenRoomExists() {
