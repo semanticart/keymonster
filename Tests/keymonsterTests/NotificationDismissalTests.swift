@@ -281,4 +281,17 @@ final class NotificationDismissalTests: XCTestCase {
         XCTAssertEqual(NotificationDismissal.dismissAll(in: tree, roots: [0], names: .english), 2)
         XCTAssertEqual(tree.log, ["walk0", "press1", "press2"])
     }
+
+    func testDismissNamesIncludesAdditionalSystemDismissVerbs() {
+        for verb in ["Dismiss", "Dismiss All", "Clear All Notifications"] {
+            XCTAssertTrue(DismissNames.english.contains(verb), verb)
+        }
+        let tables: [String: Any] = [
+            "fr": ["Dismiss": "Fermer", "Dismiss All": "Tout effacer", "Clear All Notifications": "Tout supprimer"]
+        ]
+        let localized = DismissNames.localized(fromTables: tables)
+        for verb in ["Fermer", "Tout effacer", "Tout supprimer"] {
+            XCTAssertTrue(localized.contains(verb), verb)
+        }
+    }
 }

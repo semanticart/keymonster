@@ -101,27 +101,30 @@ enum NotificationScanner {
     }
 
     /// Dismisses every visible notification, opening Notification Center first
-    /// if no banners are floating.
+    /// if no banners are floating (or when `includeNotificationCenter` is true).
     @discardableResult
-    static func dismissAllIncludingNotificationCenter() async -> Int {
-        let immediate = await Task.detached(priority: .userInitiated) {
-            dismissCurrentWindows()
-        }.value
-        if immediate > 0 { return immediate }
-
-        let pressed = await Task.detached(priority: .userInitiated) {
-            pressClockMenuBarItem()
-        }.value
-        guard pressed else { return 0 }
-
-        for _ in 0..<10 {
-            try? await Task.sleep(for: .milliseconds(50))
-            let count = await Task.detached(priority: .userInitiated) {
-                dismissCurrentWindows()
-            }.value
-            if count > 0 { return count }
+    static func dismissAllIncludingNotificationCenter(
+        includeNotificationCenter: Bool = false
+    ) async -> Int {
+        guard let pid = NotificationDismisser.notificationCenterPID() else { return 0 }
+        let names = actionNames.dismiss
+        let timeout = messagingTimeout
+        let result = await NotificationDismissalGate.shared.run {
+            let tree = LiveNotificationTree(timeout: timeout)
+            return await NotificationDismissal.drainIncludingNotificationCenter(
+                in: tree,
+                roots: { NotificationDismisser.liveWindows(pid: pid, timeout: timeout) },
+                names: names,
+                forceOpenNotificationCenter: includeNotificationCenter,
+                pressClock: { pressClockMenuBarItem() }
+            )
         }
-        return 0
+        let dismissed = result.dismissed
+        let left = result.remaining
+        let opened = result.openedNotificationCenter
+        let includeNC = includeNotificationCenter
+        log.info("dismissAll(includeNC: \(includeNC)) dismissed=\(dismissed) remaining=\(left) openedNC=\(opened)")
+        return result.dismissed
     }
 
     @discardableResult
@@ -261,24 +264,8 @@ enum NotificationScanner {
         return hit.flatMap { result.elements[$0.id] }
     }
 
-    private static func dismissCurrentWindows() -> Int {
-        guard let pid = notificationCenterPID() else { return 0 }
-        let windows = AXClient.children(
-            of: AXClient.application(pid: pid, timeout: messagingTimeout),
-            attribute: kAXWindowsAttribute as String,
-            timeout: messagingTimeout
-        )
-        return NotificationDismissal.dismissAll(
-            in: LiveDismissalTree(timeout: messagingTimeout), roots: windows, names: actionNames.dismiss
-        )
-    }
-
     private static func notificationCenterPID() -> pid_t? {
-        guard AXIsProcessTrusted(),
-              let app = NSWorkspace.shared.runningApplications.first(where: {
-                  $0.bundleIdentifier == NotificationDismisser.bundleID
-              }) else { return nil }
-        return app.processIdentifier
+        NotificationDismisser.notificationCenterPID()
     }
 
     private static func findClockMenuBarItem() -> AXUIElement? {
@@ -369,25 +356,5 @@ private struct LiveNotificationReadingTree: NotificationReadingTree {
 
     func perform(_ action: String, on element: AXElementBox) -> Bool {
         AXClient.perform(action, on: element.element) == .success
-    }
-}
-
-private struct LiveDismissalTree: NotificationTree {
-    let timeout: Float
-
-    func children(of element: AXUIElement) -> [AXUIElement] {
-        AXClient.children(of: element, timeout: timeout)
-    }
-
-    func subrole(of element: AXUIElement) -> String? {
-        AXClient.string(of: element, attribute: kAXSubroleAttribute as String)
-    }
-
-    func actionNames(of element: AXUIElement) -> [String] {
-        AXClient.actionNames(of: element)
-    }
-
-    func perform(_ action: String, on element: AXUIElement) -> Bool {
-        AXClient.perform(action, on: element) == .success
     }
 }

@@ -171,8 +171,8 @@ final class NotificationFinderTests: XCTestCase {
     // MARK: - Fuzzy Filter
 
     func testFilterMatchesAcrossAppTitleAndBodyAndPreservesEmptyOrder() {
-        let slack = makeEntry(id: 0, app: "Slack", title: "Maya Patel", body: "Check PR #84")
-        let github = makeEntry(id: 1, app: "GitHub", title: "CI Passed", body: "184 tests green")
+        let slack = makeNotificationEntry(id: 0, app: "Slack", title: "Maya Patel", body: "Check PR #84")
+        let github = makeNotificationEntry(id: 1, app: "GitHub", title: "CI Passed", body: "184 tests green")
         let items = [slack, github]
 
         XCTAssertEqual(NotificationFilter.filter(items, query: "   "), items)
@@ -209,9 +209,9 @@ final class NotificationFinderTests: XCTestCase {
     @MainActor
     func testViewModelFiltersNavigatesAndRemovesCleanly() {
         let model = NotificationFinderViewModel()
-        let first = makeEntry(id: 0, app: "Slack", title: "Maya", body: "Hello")
-        let second = makeEntry(id: 1, app: "GitHub", title: "CI", body: "Passed")
-        let third = makeEntry(id: 2, app: "Mail", title: "Receipt", body: "April")
+        let first = makeNotificationEntry(id: 0, app: "Slack", title: "Maya", body: "Hello")
+        let second = makeNotificationEntry(id: 1, app: "GitHub", title: "CI", body: "Passed")
+        let third = makeNotificationEntry(id: 2, app: "Mail", title: "Receipt", body: "April")
 
         model.present(items: [first, second, third])
         XCTAssertEqual(model.selectedID, 0)
@@ -225,17 +225,17 @@ final class NotificationFinderTests: XCTestCase {
         XCTAssertEqual(model.filteredItems, [first])
         XCTAssertEqual(model.selectedID, 0)
     }
+}
 
-    // MARK: - Controller
-
+final class NotificationFinderControllerTests: XCTestCase {
     @MainActor
     func testControllerScansActivatesDismissesAndRunsCustomActions() async throws {
         let panel = FakePanel()
         var performed: [(String, Int)] = []
         let scanResult = NotificationScanResult(
             entries: [
-                makeEntry(id: 0, app: "Slack", title: "Maya", body: "PR comment"),
-                makeEntry(id: 1, app: "Calendar", title: "Sync", body: "In 5m")
+                makeNotificationEntry(id: 0, app: "Slack", title: "Maya", body: "PR comment"),
+                makeNotificationEntry(id: 1, app: "Calendar", title: "Sync", body: "In 5m")
             ],
             elements: [
                 0: AXElementBox(element: AXUIElementCreateApplication(1)),
@@ -253,7 +253,7 @@ final class NotificationFinderTests: XCTestCase {
                 performed.append((action, entry.id))
                 return true
             },
-            dismissAll: { 2 }
+            dismissAll: { _ in 2 }
         ))
 
         controller.toggle()
@@ -279,6 +279,52 @@ final class NotificationFinderTests: XCTestCase {
     }
 
     @MainActor
+    func testControllerDismissAllPassesIncludeNotificationCenterFlagAndHidesPanel() async throws {
+        @MainActor final class ScanStub {
+            var entries: [NotificationEntry]
+            init(_ entries: [NotificationEntry]) { self.entries = entries }
+        }
+        let panel = FakePanel()
+        var recordedFlags: [Bool] = []
+        let stub = ScanStub([
+            makeNotificationEntry(id: 0, app: "Slack", title: "Live", body: "Banner", isLiveBanner: true)
+        ])
+
+        let controller = NotificationFinderController(dependencies: NotificationFinderController.Dependencies(
+            makePanel: { panel },
+            hostDependencies: makeHostDeps(),
+            isTrusted: { true },
+            requestAccess: {},
+            scan: { NotificationScanResult(entries: stub.entries, elements: [:]) },
+            performAction: { _, _, _ in true },
+            dismissAll: { includeNC in
+                recordedFlags.append(includeNC)
+                return 1
+            }
+        ))
+
+        controller.toggle()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(panel.isVisible)
+        controller.dismissAll()
+        XCTAssertFalse(panel.isVisible)
+        try await Task.sleep(for: .milliseconds(30))
+
+        stub.entries = [
+            makeNotificationEntry(id: 0, app: "Slack", title: "Live", body: "Banner", isLiveBanner: true),
+            makeNotificationEntry(id: 1, app: "Mail", title: "Stored", body: "In NC", isLiveBanner: false)
+        ]
+        controller.toggle()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(panel.isVisible)
+        controller.dismissAll()
+        XCTAssertFalse(panel.isVisible)
+        try await Task.sleep(for: .milliseconds(30))
+
+        XCTAssertEqual(recordedFlags, [false, true])
+    }
+
+    @MainActor
     private func makeHostDeps() -> FloatingPanelHost.Dependencies {
         var hostDeps = FloatingPanelHost.Dependencies()
         hostDeps.isAppActive = { true }
@@ -296,24 +342,26 @@ final class NotificationFinderTests: XCTestCase {
             charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode
         )!
     }
+}
 
-    private func makeEntry(id: Int, app: String, title: String, body: String) -> NotificationEntry {
-        NotificationEntry(
-            id: id,
-            subrole: "AXNotificationCenterBanner",
-            appName: app,
-            title: title,
-            body: body,
-            rawLabel: "\(app), \(title), \(body)",
-            isStack: false,
-            isLiveBanner: true,
-            primaryAction: SampleActions.show,
-            dismissAction: SampleActions.close,
-            actions: [
-                NotificationAction(id: 0, title: "Open", rawAction: SampleActions.show, kind: .open),
-                NotificationAction(id: 1, title: "Reply", rawAction: SampleActions.reply, kind: .custom),
-                NotificationAction(id: 2, title: "Close", rawAction: SampleActions.close, kind: .dismiss)
-            ]
-        )
-    }
+private func makeNotificationEntry(
+    id: Int, app: String, title: String, body: String, isLiveBanner: Bool = true
+) -> NotificationEntry {
+    NotificationEntry(
+        id: id,
+        subrole: "AXNotificationCenterBanner",
+        appName: app,
+        title: title,
+        body: body,
+        rawLabel: "\(app), \(title), \(body)",
+        isStack: false,
+        isLiveBanner: isLiveBanner,
+        primaryAction: SampleActions.show,
+        dismissAction: SampleActions.close,
+        actions: [
+            NotificationAction(id: 0, title: "Open", rawAction: SampleActions.show, kind: .open),
+            NotificationAction(id: 1, title: "Reply", rawAction: SampleActions.reply, kind: .custom),
+            NotificationAction(id: 2, title: "Close", rawAction: SampleActions.close, kind: .dismiss)
+        ]
+    )
 }

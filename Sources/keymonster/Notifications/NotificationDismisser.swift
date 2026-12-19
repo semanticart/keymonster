@@ -4,6 +4,23 @@ import os.log
 
 private let log = Logger(subsystem: "keymonster", category: "notifications")
 
+/// Serializes notification dismiss-all runs so overlapping calls never race
+/// against Notification Center animations or double-toggle the clock item.
+actor NotificationDismissalGate {
+    static let shared = NotificationDismissalGate()
+    private var tail: Task<Void, Never>?
+
+    func run<T: Sendable>(_ operation: @Sendable @escaping () async -> T) async -> T {
+        let previous = tail
+        let current = Task.detached(priority: .userInitiated) {
+            await previous?.value
+            return await operation()
+        }
+        tail = Task.detached(priority: .userInitiated) { _ = await current.value }
+        return await current.value
+    }
+}
+
 /// The live edge of notification dismissal: reads Notification Center's
 /// accessibility tree and hands it to `NotificationDismissal`.
 enum NotificationDismisser {
@@ -15,7 +32,7 @@ enum NotificationDismisser {
 
     /// Notification Center is a busy system agent; bound how long a single AX
     /// call may block.
-    private static let messagingTimeout: Float = 1
+    static let messagingTimeout: Float = 1
 
     /// Dismisses every notification currently on screen — banners, and stacks
     /// in the open Notification Center. Does nothing without Accessibility
@@ -23,10 +40,26 @@ enum NotificationDismisser {
     @MainActor
     static func dismissAll() {
         guard let pid = notificationCenterPID() else { return }
+        let names = dismissNames
+        let timeout = messagingTimeout
         Task.detached(priority: .userInitiated) {
-            let (tree, windows) = liveTree(pid: pid)
-            let dismissed = NotificationDismissal.dismissAll(in: tree, roots: windows, names: dismissNames)
-            log.info("dismissed \(dismissed) notification(s)")
+            await NotificationDismissalGate.shared.run {
+                let tree = LiveNotificationTree(timeout: timeout)
+                let dismissed = await NotificationDismissal.drainAll(
+                    in: tree,
+                    roots: { liveWindows(pid: pid, timeout: timeout) },
+                    names: names
+                )
+                let remaining = NotificationDismissal.targets(
+                    in: tree, roots: liveWindows(pid: pid, timeout: timeout), names: names
+                )
+                if remaining.isEmpty {
+                    log.info("dismissed \(dismissed) notification(s)")
+                } else {
+                    let summary = summarizeTargets(remaining, in: tree)
+                    log.warning("dismissed \(dismissed) notification(s), \(remaining.count) left: \(summary)")
+                }
+            }
         }
     }
 
@@ -39,16 +72,16 @@ enum NotificationDismisser {
         guard let pid = notificationCenterPID() else {
             return ["ERROR: Notification Center unreachable"]
         }
-        let (tree, windows) = liveTree(pid: pid)
+        let tree = LiveNotificationTree(timeout: messagingTimeout)
+        let windows = liveWindows(pid: pid)
         return NotificationDismissal.targets(in: tree, roots: windows, names: dismissNames).map {
             "\(tree.subrole(of: $0.element) ?? "?") → \(NotificationDismissal.displayName(of: $0.action) ?? "?")"
         }
     }
     #endif
 
-    @MainActor
-    private static func notificationCenterPID() -> pid_t? {
-        guard Paster.isTrusted else {
+    static func notificationCenterPID() -> pid_t? {
+        guard AXIsProcessTrusted() else {
             log.info("dismiss notifications: Accessibility not granted")
             return nil
         }
@@ -61,20 +94,30 @@ enum NotificationDismisser {
         return app.processIdentifier
     }
 
-    private static func liveTree(pid: pid_t) -> (tree: LiveNotificationTree, windows: [AXUIElement]) {
-        let axApp = AXClient.application(pid: pid, timeout: messagingTimeout)
+    static func liveWindows(pid: pid_t, timeout: Float = messagingTimeout) -> [AXUIElement] {
+        let axApp = AXClient.application(pid: pid, timeout: timeout)
         // Windows only: the app element's children also include its menu bar,
         // whose Apple menu is hundreds of items with nothing to dismiss.
-        let windows = AXClient.children(
-            of: axApp, attribute: kAXWindowsAttribute as String, timeout: messagingTimeout
+        return AXClient.children(
+            of: axApp, attribute: kAXWindowsAttribute as String, timeout: timeout
         )
-        return (LiveNotificationTree(timeout: messagingTimeout), windows)
+    }
+
+    private static func summarizeTargets(
+        _ targets: [NotificationDismissal.Target<AXUIElement>],
+        in tree: LiveNotificationTree
+    ) -> String {
+        targets.map {
+            let subrole = tree.subrole(of: $0.element) ?? "?"
+            let action = NotificationDismissal.displayName(of: $0.action) ?? "?"
+            return "\(subrole)→\(action)"
+        }.joined(separator: ", ")
     }
 }
 
 /// The live accessibility tree. Not isolated: the AX calls are plain C, and
 /// keeping the conformance free of an actor lets tests and callers use it anywhere.
-private struct LiveNotificationTree: NotificationTree {
+struct LiveNotificationTree: NotificationTree, Sendable {
     let timeout: Float
 
     func children(of element: AXUIElement) -> [AXUIElement] {

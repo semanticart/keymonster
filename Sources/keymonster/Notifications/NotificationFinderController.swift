@@ -23,8 +23,8 @@ final class NotificationFinderController {
         ) async -> Bool = { action, entry, cached in
             await NotificationScanner.performAction(action, on: entry, cachedElement: cached)
         }
-        var dismissAll: @MainActor () async -> Int = {
-            await NotificationScanner.dismissAllIncludingNotificationCenter()
+        var dismissAll: @MainActor (_ includeNotificationCenter: Bool) async -> Int = { includeNC in
+            await NotificationScanner.dismissAllIncludingNotificationCenter(includeNotificationCenter: includeNC)
         }
     }
 
@@ -167,11 +167,12 @@ final class NotificationFinderController {
         }
     }
 
-    private func dismissAll() {
+    func dismissAll() {
+        let includeNotificationCenter = viewModel.items.contains { !$0.isLiveBanner }
         let runDismissAll = deps.dismissAll
         dismiss()
         Task { @MainActor in
-            _ = await runDismissAll()
+            _ = await runDismissAll(includeNotificationCenter)
         }
     }
 }
