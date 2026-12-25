@@ -133,9 +133,20 @@ enum HintTargetFilter {
         "AXPress", "AXOpen", "AXConfirm", "AXPick", "AXShowMenu"
     ]
 
+    /// Roles where `AXShowMenu` alone usually indicates selectable text or a
+    /// context menu (e.g. SwiftUI `.textSelection(.enabled)` / `.contextMenu`)
+    /// rather than a click target. Primary actions like `AXPress` still make
+    /// these roles clickable.
+    static let showMenuIgnoredRoles: Set<String> = [
+        "AXStaticText", "AXGroup", "AXHeading"
+    ]
+
     static func isClickable(role: String?, actions: [String]) -> Bool {
         if let role, clickableRoles.contains(role) { return true }
-        return actions.contains { clickableActions.contains($0) }
+        let allowShowMenu = role.map { !showMenuIgnoredRoles.contains($0) } ?? true
+        return actions.contains { action in
+            clickableActions.contains(action) && (action != "AXShowMenu" || allowShowMenu)
+        }
     }
 
     /// Two frames that are really the same click: each one's center sits inside
